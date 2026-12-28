@@ -30,10 +30,12 @@ class Speech:
                 except Full:
                     del self.pending[key]
 
-    def send(self, kind, key, data=b""):
+    def send(self, kind, key, data=b"", *, partial=False):
         cmd = kind + " " + key
         if data:
             cmd += " " + base64.b64encode(data).decode("ascii")
+        if partial:
+            cmd += " partial=1"
         with self.run.wlock:
             if self.run.ended:
                 raise EngineDied("speech engine ended")
@@ -82,13 +84,13 @@ class Speech:
             self.send("HUSH", self.last_phrase)
             self.last_phrase = None
 
-    def request(self, kind, data, cancel):
+    def request(self, kind, data, cancel, *, partial=False):
         with self.operation() as key:
             if cancel.is_set():
                 raise InterruptedError
             if kind == "SAY":
                 self.last_phrase = key
-            self.send(kind, key, data)
+            self.send(kind, key, data, partial=partial)
             complete = False
             seq = 0
             try:

@@ -19,6 +19,7 @@ class Pipe:
         self.run.info["speech"] = 1
         self.run.proc = SimpleNamespace(stdin=self)
         self.said = []
+        self.heard = []
         self.hushed = threading.Event()
         self.hold = False
 
@@ -36,6 +37,7 @@ class Pipe:
             assert len(data) == 1024
             route(f"VOICE {key} {int(any(data))}")
         elif command == "HEAR":
+            self.heard.append((len(data), args[1:]))
             route(f'HEARD {key} "How is the weather?"')
         elif command == "SAY":
             self.said.append(data.decode())
@@ -261,7 +263,7 @@ def test_vad_keeps_next_turn_in_same_packet():
     with pipe.run.speech.operation() as key:
         voice = Conversation(pipe.run.speech, key, None, lambda _: None)
         clips = []
-        voice.start = clips.append
+        voice.start = lambda pcm, **_: clips.append(pcm)
         try:
             voice.append(pcm * 2)
             assert clips == [pcm[:4096]] * 2
@@ -282,5 +284,26 @@ def test_late_cursor_does_not_cancel_next_transcription():
             voice.handle(dict(type="conversation.item.truncate", item_id="previous", audio_end_ms=1))
             assert voice.message["content"] == "A."
             assert not voice.cancel.is_set()
+        finally:
+            voice.close()
+
+
+def test_only_forced_audio_cut_is_partial():
+    from serve.realtime_session import Conversation, FRAME, MAX_PCM
+    pipe = Pipe()
+    with pipe.run.speech.operation() as key:
+        voice = Conversation(pipe.run.speech, key, lambda *_: (x for x in ()), lambda _: None)
+        try:
+            voice.append(b"x" * (MAX_PCM + FRAME // 2))
+            voice.task.result(timeout=2)
+            assert pipe.heard == [(MAX_PCM, ["partial=1"])]
+            voice.append(b"y" * (2 * FRAME) + bytes(8 * FRAME))
+            voice.task.result(timeout=2)
+            assert pipe.heard[-1] == (FRAME // 2 + 4 * FRAME, [])
+            voice.handle(dict(type="session.update", session={"turn_detection": None}))
+            voice.append(bytes(MAX_PCM))
+            voice.commit()
+            voice.task.result(timeout=2)
+            assert pipe.heard[-1] == (MAX_PCM, [])
         finally:
             voice.close()
