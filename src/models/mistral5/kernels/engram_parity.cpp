@@ -157,6 +157,43 @@ void parity(bool bench) {
     const auto singles = d_streams.read(initial.size());
     expect(std::memcmp(singles.data(), got.data(), got.size() * sizeof(float)) == 0, "window/row dependence");
 
+    // Compare both column counts against single rows, including partial tiles and sparse inputs.
+    constexpr int kWideRows = 300;
+    std::vector<float> wide_init(kWideRows * kStreamRow), wide_mem(kWideRows * kEngramInput), wide_keep(kWideRows);
+    for (int r = 0; r < kWideRows; ++r) {
+        const int src = r % kRows;
+        std::copy_n(initial.data() + src * kStreamRow, kStreamRow, wide_init.data() + r * kStreamRow);
+        std::copy_n(memory.data() + src * kEngramInput, kEngramInput, wide_mem.data() + r * kEngramInput);
+        wide_keep[r] = (r % 7 == 0) ? 0.f : keep[src];
+    }
+    Device<float> dw_streams(wide_init), dw_mem(wide_mem), dw_keep(wide_keep);
+    Device<float> dw_scratch(kWideRows * kEngramScratch);
+    for (int r = 0; r < kWideRows; ++r) {
+        engram_apply(dw_streams.ptr + r * kStreamRow, dw_mem.ptr + r * kEngramInput, d_weights.ptr,
+                     d_gate.ptr, dw_keep.ptr + r, dw_scratch.ptr + r * kEngramScratch, 1, kEps, 1.f, nullptr);
+    }
+    const auto wide_ref = dw_streams.read(wide_init.size());
+    const auto wide_ref_scr = dw_scratch.read(kWideRows * kEngramScratch);
+    for (int n : {1, 2, 4, 5, 8, 9, 12, 16, 17, 31, 32, 33, 60, 65, kWideRows}) {
+        dw_streams.upload(wide_init);
+        check(cudaMemset(dw_scratch.ptr, 0, size_t(n) * kEngramScratch * sizeof(float)));
+        engram_apply(dw_streams.ptr, dw_mem.ptr, d_weights.ptr, d_gate.ptr, dw_keep.ptr, dw_scratch.ptr,
+                     n, kEps, 1.f, nullptr);
+        const auto wide_got = dw_streams.read(size_t(n) * kStreamRow);
+        expect(std::memcmp(wide_got.data(), wide_ref.data(), size_t(n) * kStreamRow * sizeof(float)) == 0,
+               "column-count bit parity");
+        const auto wide_got_scr = dw_scratch.read(size_t(n) * kEngramScratch);
+        for (int r = 0; r < n; ++r) {
+            const auto* gslot = wide_got_scr.data() + r * kEngramScratch;
+            const auto* rslot = wide_ref_scr.data() + r * kEngramScratch;
+            if (wide_keep[r] != 0.f) {
+                expect(std::memcmp(gslot, rslot, kEngramWidth * sizeof(float)) == 0, "column-count key bit parity");
+            }
+            expect(std::memcmp(gslot + kEngramWidth, rslot + kEngramWidth, sizeof(float)) == 0,
+                   "column-count gain bit parity");
+        }
+    }
+
     d_streams.upload(initial);
     run(0, kRows, 0.f);
     const auto disabled = d_streams.read(initial.size());
@@ -189,6 +226,22 @@ void parity(bool bench) {
         std::printf("Engram decode thresholded %.2f us, %.1f GB/s of weights\n", gated_us, key_bytes / (gated_us * 1e3));
         std::printf("Engram decode active %.2f us, %.1f GB/s of weights\n", active_us, 2 * key_bytes / (active_us * 1e3));
         std::printf("Engram prefill %d rows (%d active) %.2f us\n", prefill_rows, active, prefill_us);
+        for (int n : {4, 5, 12, 31, 32, 33, 40, 50, 60, 1024}) {
+            std::vector<float> bp(size_t(n) * kStreamRow), bm(size_t(n) * kEngramInput);
+            for (int r = 0; r < n; ++r) {
+                auto* row = bp.data() + size_t(r) * kStreamRow;
+                std::copy_n(initial.data() + 2 * kStreamRow, kStreamRow, row);
+                if (r % 16 == 0) for (int i = kTrunkOff; i < kStreamRow; ++i) row[i] = -row[i];
+                std::copy_n(memory.data() + 2 * kEngramInput, kEngramInput, bm.data() + size_t(r) * kEngramInput);
+            }
+            Device<float> bs(bp), bmem(bm), bk_dev(std::vector<float>(size_t(n), 1.f));
+            Device<float> bscr(size_t(n) * kEngramScratch);
+            const double us = kt::time_us([&] {
+                engram_apply(bs.ptr, bmem.ptr, d_weights.ptr, d_gate.ptr, bk_dev.ptr, bscr.ptr,
+                             n, kEps, 1.f, nullptr);
+            });
+            std::printf("Engram batch/slice %d rows %.2f us\n", n, us);
+        }
     }
 }
 

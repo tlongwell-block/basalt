@@ -40,7 +40,7 @@ __device__ __forceinline__ float sum_to_lane_zero(float v) {
     return v;
 }
 
-template <bool Value, int Tile>
+template <bool Value, int Tile, int Cols = 1>
 __device__ void project_stage(unsigned block, float* streams, const float* memory, const __half2* projection,
                               const float* keep, float* projected, int rows) {
     const int token = (block / kProjectBlocks) * Tile;
@@ -54,44 +54,51 @@ __device__ void project_stage(unsigned block, float* streams, const float* memor
     }
     if (!any) return;
 
-    const int col = (block % kProjectBlocks) * kProjectWarps + threadIdx.x / kWarp;
+    const int col = (block % kProjectBlocks) * kProjectWarps + threadIdx.x / kWarp * Cols;
     const int lane = threadIdx.x % kWarp;
     const int neuron = col + (Value ? kEngramWidth : 0);
     const auto* input = reinterpret_cast<const float2*>(memory + int64_t(token) * kEngramInput);
     const auto* weights = projection + int64_t(neuron) * (kEngramInput / 2);
-    float dot_lo[Tile]{}, dot_hi[Tile]{};
-    // Each output warp reuses its weights across key or value rows with the same per-token reduction order.
+    float dot_lo[Tile][Cols]{}, dot_hi[Tile][Cols]{};
+    // Each warp reuses its inputs across columns and its weights across rows with the same per-token reduction order.
     for (int i = lane; i < kEngramInput / 2; i += kWarp) {
-        const float2 w = __half22float2(weights[i]);
+        float2 w[Cols];
+#pragma unroll
+        for (int c = 0; c < Cols; ++c) w[c] = __half22float2(weights[c * (kEngramInput / 2) + i]);
 #pragma unroll
         for (int r = 0; r < Tile; ++r) {
             if (gain[r] == 0.f) continue;
             const float2 in = input[r * (kEngramInput / 2) + i];
-            dot_lo[r] = fmaf(in.x, w.x, dot_lo[r]);
-            dot_hi[r] = fmaf(in.y, w.y, dot_hi[r]);
+#pragma unroll
+            for (int c = 0; c < Cols; ++c) {
+                dot_lo[r][c] = fmaf(in.x, w[c].x, dot_lo[r][c]);
+                dot_hi[r][c] = fmaf(in.y, w[c].y, dot_hi[r][c]);
+            }
         }
     }
 #pragma unroll
     for (int r = 0; r < Tile; ++r) {
         if (gain[r] == 0.f) continue;
-        const float dot = sum_to_lane_zero(dot_lo[r] + dot_hi[r]);
-        if (lane == 0) {
+#pragma unroll
+        for (int c = 0; c < Cols; ++c) {
+            const float dot = sum_to_lane_zero(dot_lo[r][c] + dot_hi[r][c]);
+            if (lane != 0) continue;
             if constexpr (Value) {
-                float& x = streams[(int64_t(token + r) * kStreams + kTrunk) * kEngramWidth + col];
+                float& x = streams[(int64_t(token + r) * kStreams + kTrunk) * kEngramWidth + col + c];
                 x = fmaf(gain[r], dot, x);
             } else {
-                scratch[r * kEngramScratch + col] = dot;
+                scratch[r * kEngramScratch + col + c] = dot;
             }
         }
     }
 }
 
-template <bool Value, int Tile>
+template <bool Value, int Tile, int Cols = 1>
 __global__ void project_kernel(float* streams, const float* memory, const __half2* projection,
                                const float* keep, float* projected, int rows) {
     bk::pdl_launch_dependents();
     bk::pdl_wait();
-    project_stage<Value, Tile>(blockIdx.x, streams, memory, projection, keep, projected, rows);
+    project_stage<Value, Tile, Cols>(blockIdx.x, streams, memory, projection, keep, projected, rows);
 }
 
 __device__ void gate_stage(int token, const float* streams, const float* gate, const float* keep,
@@ -158,9 +165,10 @@ void engram_apply(float* streams, const float* memory, const uint16_t* projectio
     const auto* weights = reinterpret_cast<const __half2*>(projection);
     const bool tiled = rows >= kProjectTile;
     const unsigned groups = tiled ? (unsigned(rows) + kProjectTile - 1) / kProjectTile : unsigned(rows);
-    const dim3 grid(groups * kProjectBlocks), block(kProjectWarps * kWarp);
-    const auto key_kernel = tiled ? project_kernel<false, kProjectTile> : project_kernel<false, 1>;
-    const auto value_kernel = tiled ? project_kernel<true, kProjectTile> : project_kernel<true, 1>;
+    const bool wide = rows >= 32;
+    const dim3 grid(groups * kProjectBlocks), block(kProjectWarps / (wide ? 2 : 1) * kWarp);
+    const auto key_kernel = wide ? project_kernel<false, kProjectTile, 2> : tiled ? project_kernel<false, kProjectTile> : project_kernel<false, 1>;
+    const auto value_kernel = wide ? project_kernel<true, kProjectTile, 2> : tiled ? project_kernel<true, kProjectTile> : project_kernel<true, 1>;
     bk::launch_pdl(key_kernel, grid, block, 0, cuda_stream, streams, memory, weights, keep, projected, rows);
     bk::launch_pdl(gate_kernel, dim3(unsigned(rows)), dim3(kGateThreads), 0, cuda_stream, streams, gate, keep, projected,
                    eps, kAlpha * strength);
