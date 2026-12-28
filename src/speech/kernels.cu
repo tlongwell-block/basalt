@@ -4,16 +4,16 @@
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 
-#include <stdexcept>
-#include <string>
 #include <type_traits>
+
+#include "basalt/throw.hpp"
 
 namespace basalt::speech {
 namespace {
 
 void check(const char* what) {
     const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) throw std::runtime_error(std::string("speech ") + what + ": " + cudaGetErrorString(e));
+    if (e != cudaSuccess) throw_runtime("speech: %s: %s", what, cudaGetErrorString(e));
 }
 unsigned blocks(int64_t n, int per) { return (unsigned) ((n + per - 1) / per); }
 
@@ -249,7 +249,7 @@ void with_width(int d, F&& f) {
     if (d == 64) f(std::integral_constant<int, 64>{});
     else if (d == 128) f(std::integral_constant<int, 128>{});
     else if (d == 256) f(std::integral_constant<int, 256>{});
-    else throw std::runtime_error("speech: a head width of " + std::to_string(d));
+    else throw_runtime("speech: a head width of %d", d);
 }
 cudaStream_t on(void* s) { return (cudaStream_t) s; }
 
