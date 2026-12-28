@@ -117,9 +117,9 @@ class Mouth:
         self.bf16("text.out", self.bits("text_encoder_proj.weight"))
 
     def talk(self) -> None:
-        cfg = self.ck.config
-        count = need(cfg, "num_hidden_layers", "config.json")
-        rope = inv_freq(need(cfg, "head_dim", "config.json"), need(cfg, "rope_theta", "config.json"), cfg.get("rope_scaling"))
+        cfg = need(self.ck.config, "backbone_config", "config.json")   # the fields of the same names beside it are unused
+        count = need(cfg, "num_hidden_layers", "backbone_config")
+        rope = inv_freq(need(cfg, "head_dim", "backbone_config"), need(cfg, "rope_theta", "backbone_config"), cfg.get("rope_scaling"))
         self.f32("talk.rope", np.tile(rope, (count, 1)))
         self.layers("talk", "backbone_model", count,
                     {"norm1": "input_layernorm", "norm2": "post_attention_layernorm", "q_norm": "self_attn.q_norm",
@@ -229,7 +229,7 @@ class Mouth:
         self.w.add("speech.voice.prompt", "<bos>[S0]")
         self.w.add("speech.voice.text", need(v, "text", path))
         self.w.add("speech.voice.rms", rms, "f32")
-        self.w.add("speech.voice.codes", codes.reshape(-1).tolist(), "array:i32")
+        self.f32("voice.codes", codes)
 
     def tokenizer(self) -> dict:
         rows = self.ck.t["text_encoder.embed_tokens.weight"][3][0]

@@ -71,7 +71,7 @@ void write_wav(const std::string& path, const std::vector<int16_t>& pcm) {
 
 /// Each part of the model alone, on the reference's inputs.
 void check_stages(const core::ModelFile& pack, const std::string& phrase) {
-    const Weights w(pack.range("mouth/gguf"), {"text.table"});
+    const Weights w(pack.range("mouth/gguf"), {"text.table", "voice.codes"});
     cudaStream_t s = nullptr;
     const Matrix &table = w.at("text.table"), &audio = w.at("talk.table"), &head = w.at("talk.head"), &text_out = w.at("text.out");
     PhraseTokenizer tokenize(pack);
@@ -91,7 +91,7 @@ void check_stages(const core::ModelFile& pack, const std::string& phrase) {
     // the backbone in two reads, so the second finds the first's keys and values
     const std::vector<float> talk_in = read_raw<float>(g_dir + "in.f32"), talk_out = read_raw<float>(g_dir + "talk.f32");
     const int T = (int) (talk_in.size() / width), first = std::min(T / 2, 256);
-    Stack talk(w, "talk", {.rows = 257, .cells = 2048, .window = 2048});
+    Stack talk(w, "talk", {.rows = 257, .cells = 2048, .window = 2048, .eps = 1e-6f});
     std::vector<float> got;
     for (int at = 0; at < T; at += first) {
         const int t = std::min(first, T - at);
@@ -115,10 +115,9 @@ void check_stages(const core::ModelFile& pack, const std::string& phrase) {
     std::printf("  head   relative L2 error %.2e\n", head_error);
     check(head_error < 1e-3 && best(first_logits, 1) == best(want, 1), "the first codebook's logits");
 
-    const std::vector<MetaValue>& voice = w.file().get("speech.voice.codes")->items;
-    std::vector<int> codes(voice.size());
-    std::transform(voice.begin(), voice.end(), codes.begin(), [](const MetaValue& v) { return (int) v.num(); });
-    const size_t frames = codes.size() / Codec::kCodebooks;
+    const Matrix& voice = w.at("voice.codes");
+    const size_t frames = (size_t) voice.rows;
+    const std::vector<int> codes(voice.f32(), voice.f32() + frames * Codec::kCodebooks);
     DeviceArray<int> on = device_array<int>(codes.size());
     check_cuda(cudaMemcpy(on.get(), codes.data(), codes.size() * sizeof(int), cudaMemcpyHostToDevice), "cannot copy the codes");
 
