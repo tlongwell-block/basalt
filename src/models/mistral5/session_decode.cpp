@@ -152,6 +152,7 @@ model::Result Session::decode_window(const model::DecodeRequest& r) {
         bool compact = false;
         const int32_t* p = draw(r, t0, head, stream_, err, &compact);
         if (!p || core::window_sync::host_sync(stream_) != cudaSuccess) return {model::Status::Error, "mistral5: the pick failed"};
+        if (m_.engram() && !m_.engram()->check_window(err)) return {model::Status::Error, "mistral5: " + err};
         if (compact && std::any_of(p, p + head, [](int32_t id) { return id < 0; })) {
             p = draw(r, t0, head, stream_, err, nullptr);
             if (!p || core::window_sync::host_sync(stream_) != cudaSuccess)
@@ -178,6 +179,8 @@ model::Result Session::decode_window(const model::DecodeRequest& r) {
         return {model::Status::Error, "mistral5: the window failed"};
     } else if (m_.experts()->failed(err)) {   // the window ran on, past an expert it did not get
         return {model::Status::Error, err};
+    } else if (m_.engram() && !m_.engram()->check_window(err)) {
+        return {model::Status::Error, "mistral5: " + err};
     }
     stale_ = false;
     cells_valid_ = r.pos + r.n_tokens;

@@ -10,9 +10,7 @@
 #include "basalt/kernels/mhc.hpp"
 #include "basalt/kernels/router.hpp"
 #include "basalt/kernels/row_norm.hpp"
-
-#include <cstdint>
-#include <vector>
+#include "basalt/ngram/engram_hash.hpp"
 
 namespace basalt::models::deepseek41 {
 
@@ -55,21 +53,8 @@ struct EngramArgs {
 void engram_apply(const float* kv, const float* gate_w, const float* keep, int n_tokens, const EngramArgs& a,
                   float* x, void* stream);
 
-/// Hash constants of the Engram row lookup (the pack's meta.engram and the GGUF's token map).
-struct EngramHashParams {
-    int n_gram = 4;                       ///< longest n-gram
-    int n_head = 8;                       ///< hash heads per n
-    int pad_token_id = 2;
-    std::vector<int32_t> token_map;       ///< token id -> compressed id (negative: dead)
-    std::vector<uint64_t> mult;           ///< [engram layer][n_gram]
-    std::vector<uint64_t> primes;         ///< [engram layer][n_cols]
-    std::vector<uint64_t> offsets;        ///< [engram layer][n_cols]
-    int n_cols() const { return (n_gram - 1) * n_head; }
-};
-
-/// Table row ids for engram layer slot `e` (host). tokens[n] sit at positions pos0..pos0+n-1; `prev` holds the
-/// n_gram-1 tokens before tokens[0], oldest first (null when pos0 == 0). out is [n][n_cols].
-void engram_hash(const EngramHashParams& p, int e, const int32_t* tokens, int n, int64_t pos0, const int32_t* prev,
-                 int32_t* out);
+// The row lookup's hash is shared (basalt/ngram/engram_hash.hpp).
+using ngram::EngramHashParams;
+using ngram::engram_hash;
 
 }  // namespace basalt::models::deepseek41

@@ -447,6 +447,8 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
     c.kv_full = sz.pool;
     c.kv_per_token = sz.kv_per_token;
     p.host.pinned += sz.kv_host_bytes;
+    const uint64_t donor_cache = engram_directory().empty() ? 0 : Engram::cache_data_bytes();
+    p.host.pageable += donor_cache;
     const core::ExpertTier::Reserve r = tier_reserve(sz);
 
     model::TierAsk t;
@@ -474,7 +476,7 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
     }
     const uint64_t phys = platform::total_physical_memory();
     t.host_total = hm.capacity(phys).shared_room(true);
-    t.host_buffers = p.host.pinned;
+    t.host_buffers = p.host.pinned + donor_cache;
     t.ram_reserve = platform::ram_reserve();
     model::TierPeers peers;   // gpu-mode peer: the second cards' blocks, each card holding the peer kernels' buffers first
     peers.cards = &req.gpus;

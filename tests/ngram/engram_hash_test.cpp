@@ -1,12 +1,12 @@
-// src/models/deepseek41/kernels/engram_hash_test.cpp - CPU unit tests for engram_hash bounds, null-prev,
+// tests/ngram/engram_hash_test.cpp - CPU unit tests for engram_hash bounds, null-prev,
 // zero-prime, out-of-range pad_token_id, stack/heap buffer parity, and chunked vs whole-sequence equivalence.
-#include "basalt/models/deepseek41/kernels.hpp"
+#include "basalt/ngram/engram_hash.hpp"
 
 #include <cstdint>
 #include <cstdio>
 #include <vector>
 
-using namespace basalt::models::deepseek41;
+using namespace basalt::ngram;
 
 namespace {
 
@@ -167,6 +167,6 @@ int main() {
         check(out == sentinel, "invalid arguments leave output untouched");
     }
 
-    if (g_fail == 0) std::printf("ds41_engram_hash_test: ok\n");
+    if (g_fail == 0) std::printf("engram_hash_test: ok\n");
     return g_fail ? 1 : 0;
 }

@@ -147,6 +147,7 @@
 "                       not with a layer split or gpu-mode tensor), dflash2 (the plain block drafter, the default otherwise)\n"
 "                       or mtp (the default of a pack without a block drafter)\n"
 "  --dmtp-weights FORMAT  the dmtp drafter's projections: nvfp4 (default) or bf16 (an A/B arm)\n"
+"  --engram-graft DIR   load a layer-one Engram adapter and SSD donor from DIR\n"
 "  --draft-vocab FILE   the token list the drafter's head scores instead of the model's own: a text\n"
 "                       list of ids where the engine ships one (none = every token), else int32 ids as\n"
 "                       the converter's --draft-vocab takes them, in place of the pack's list (a\n"

@@ -461,6 +461,11 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
     local_geo_ = g;
     auto fail = [&](const std::string& e) { return model::Result{model::Status::Error, "mistral5: " + e}; };
     const bool tensor = req.gpus.cards.size() > 1 && req.gpus.mode == program::GpuMode::Tensor;
+    if (!engram_directory().empty()) {
+        if (req.gpus.cards.size() > 1 || g.n_embd != 3072) return fail("--engram-graft requires Nano on one GPU");
+        engram_ = std::make_unique<Engram>();
+        if (!engram_->load(engram_directory(), pack_.file, err)) return fail("--engram-graft: " + err);
+    }
     if (req.gpus.cards.size() > 1 && req.gpus.mode != program::GpuMode::Peer && !tensor)
         return fail("a second card runs in --gpu-mode peer or --gpu-mode tensor");
     desc_.arch = "mistral5";
@@ -704,10 +709,11 @@ bool Mistral5Model::open_tier(const model::LoadRequest& req, const Sizing& sizin
         s.profile_layer_lo = 0;
     }
     s.lend_segment = 128ull << 20;   // a long prompt borrows part of the copies (PromptPath::begin)
-    if (sizing.kv_host_bytes > 0) {
-        const uint64_t kv_host = sizing.kv_host_bytes;
-        s.host.bytes = [kv_host] { return kv_host; };
-        reads.planned_ram_bytes += kv_host;
+    // Host KV cells and donor cache rows are backed as the conversation grows.
+    const uint64_t lazy_host = sizing.kv_host_bytes + (engram_ ? Engram::cache_data_bytes() : 0);
+    if (lazy_host > 0) {
+        s.host.bytes = [lazy_host] { return lazy_host; };
+        reads.planned_ram_bytes += lazy_host;
     }
     s.sparse_down = true;
     // The final layer is the drafter. Its weights keep the pack layout.
@@ -733,7 +739,7 @@ bool Mistral5Model::open_tier(const model::LoadRequest& req, const Sizing& sizin
     const uint64_t keep = platform::ram_reserve();
     if (platform::HostMemory hm; platform::host_available_memory(hm)) tier_ram_room_ = core::ram_tier_room(hm, keep, true, core::plan_reserve(keep) - keep);
     kv_host_bytes_ = sizing.kv_host_bytes;
-    tier_ram_room_ -= std::min(tier_ram_room_, kv_host_bytes_);   // host KV cells are backed only as a conversation grows
+    tier_ram_room_ -= std::min(tier_ram_room_, lazy_host);
     if (!tier_->open(res, tier_rows_, reads, err)) return false;
     stage_experts_ = g.n_expert;
     return true;

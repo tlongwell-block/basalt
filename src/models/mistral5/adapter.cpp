@@ -81,6 +81,10 @@ public:
     bool kv_resident_host() const override { return true; }
     // --draft-vocab: the MTP head's tokens; --diag-tensor-link: the tensor pair's link
     bool apply_flag(const model::FlagRow& row, const model::FlagValue& value, model::FlagArgs&, program::CommonOptions&, int&) const override {
+        if (row.id == model::Flag::engram_graft) {
+            engram_directory() = value.text;
+            return true;
+        }
         if (row.id == model::Flag::draft_vocab) {
             draft_vocab_file() = value.text;
             return true;

@@ -6,6 +6,7 @@
 #include "models/mistral5/session_internal.hpp"
 
 #include "basalt/core/window_sync.hpp"
+#include "basalt/log.hpp"
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/kernels/sampler_compact.hpp"
 #include "models/mistral5/experts.hpp"
@@ -54,7 +55,20 @@ bool Session::batch_stage(const model::BatchView& v, model::GraphLru<core::Captu
         err = "a batch window of " + std::to_string(v.w.rows) + " rows (at most " + std::to_string(b.w.R) + ")";
         return false;
     }
-    if (!m_.experts()->begin_window(stream_, err) || !m_.experts()->launch_peers(v.w.rows, err)) return false;
+    if (auto* eg = m_.engram()) {
+        if (!eg->begin_window(err)) return false;
+        for (int i = 0; i < v.n; ++i) {
+            Session* s = static_cast<Session*>(v.ss[i]);
+            const model::BatchWindow::Seg& sg = v.w.segs[(size_t) i];
+            if (int64_t(s->hist_.size()) != sg.pos0) { err = "incomplete Engram batch history"; return false; }
+            if (!eg->append(s->hist_, v.w.tokens.data() + sg.row0, sg.row0, sg.rows, err)) return false;
+        }
+        if (!eg->issue_window(v.w.rows, err)) return false;
+    }
+    if (!m_.experts()->begin_window(stream_, err) || !m_.experts()->launch_peers(v.w.rows, err)) {
+        if (auto* eg = m_.engram()) eg->cancel_window();
+        return false;
+    }
     segs_.clear();
     any_head_ = false;
     for (int i = 0; i < v.n; ++i) {
@@ -78,7 +92,13 @@ bool Session::batch_stage(const model::BatchView& v, model::GraphLru<core::Captu
     cudaMemcpyAsync(b.w.io, io, (size_t) (adapted_ ? 3 : 2) * b.w.R * 4, cudaMemcpyHostToDevice, stream_);
     stage_row_kv(slot, false);
     cudaEventRecord(b.stage_ev[slot], stream_);
-    return check(err);
+    if (!check(err)) {
+        if (auto* eg = m_.engram()) eg->cancel_window();
+        segs_.clear();
+        any_head_ = false;
+        return false;
+    }
+    return true;
 }
 
 // The row tables of the segments (staging `slot`): every sparse attention layer's cache of each row, and with `mtp` the
@@ -138,6 +158,7 @@ void Session::batch_take(const model::BatchView& v, int i) {
     const model::DecodeRequest& r = v.reqs[i];
     const model::BatchWindow::Seg& sg = v.w.segs[(size_t) i];
     if (i == 0) {   // the leader: the experts' copies behind the window, its choices to the host for the next one
+        if (m_.engram()) (void) cudaStreamQuery(v.stream);
         m_.experts()->issue_copies();
         m_.experts()->end_window(v.w.rows, v.stream);
     }
@@ -277,6 +298,13 @@ bool Session::batch_draw_all(const model::BatchView& v, const int32_t** picks, s
 bool Session::batch_end(std::optional<cudaError_t> synced) {
     bool ok = synced.has_value() && *synced == cudaSuccess;
     std::string err;
+    if (auto* eg = m_.engram()) {
+        if (!eg->finish_window(err)) {
+            if (ok && !err.empty()) log::error("engram", "%s", err.c_str());
+            ok = false;
+        }
+        if (!synced.has_value()) (void) cudaStreamSynchronize(stream_);
+    }
     if (ok && m_.experts()->failed(err)) ok = false;
     if (ok)
         for (const Seg& sg : segs_) {

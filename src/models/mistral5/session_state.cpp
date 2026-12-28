@@ -485,8 +485,10 @@ model::Result Session::running_restored(int64_t pos, const uint8_t* head) {
 }
 
 // An FP8 row and an int8 row have the same bytes: nothing in a conversation's file tells which its cells hold. A file
-// without words is from before there were any, and may be of either format.
+// without words is from before there were any, and may be of either format. An Engram donor is too large to hash at start,
+// so its conversations stay off the disk.
 bool Session::disk_identity_extra(std::string& out) const {
+    if (m_.engram()) return false;
     out = std::string("kv ") + kv_name(m_.kv_fmt());
     return true;
 }
