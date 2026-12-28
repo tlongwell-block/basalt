@@ -100,7 +100,7 @@ class Mistral5Template:
         return self.render_spans(messages, tools, **kwargs)[0]
 
     def render_spans(self, messages, tools=None, add_generation_prompt=True, enable_thinking=None, reasoning_effort=None,
-                     preserve_thinking=True, json_schema=None, **_) -> tuple[str, list, list]:
+                     preserve_thinking=True, json_schema=None, realtime=False, **_) -> tuple[str, list, list]:
         effort = "low" if enable_thinking is False else (reasoning_effort or "high")
         if effort not in EFFORTS:
             raise frontend.TemplateRequestError(f"reasoning_effort {effort!r}: use one of {', '.join(EFFORTS)}")
@@ -190,6 +190,9 @@ class Mistral5Template:
                 ctl(RESULTS_END)
             else:
                 raise frontend.TemplateRequestError(f"unknown role {role!r}")
+        if realtime and add_generation_prompt and enable_thinking is False:
+            ctl(THINK)
+            ctl(THINK_END)
         texts, plain, cuts, at = [], [], [], 0
         for text, special in segs:
             if not special:
