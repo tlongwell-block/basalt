@@ -136,6 +136,22 @@ class TestRealtime(Base):
         c.until("response.done")
         self.assertNotIn("Too slow", self.prompt())
 
+    def test_long_phrases(self):
+        first = "word " * 17 + "pause,"
+        reply = first + " continuing" * 18 + " " + "界" * 70 + "."
+        c = self.connect(reply, "Done.")
+        c.send("session.update", session={"turn_detection": None})
+        c.audio(bytes(1024))
+        c.send("input_audio_buffer.commit")
+        c.until("response.done")
+        self.assertEqual(self.pipe.said[0], first)
+        self.assertTrue(all(0 < len(s.encode()) <= 192 for s in self.pipe.said))
+        self.assertEqual(self.pipe.said[1], (" continuing" * 17).strip())
+        c.audio(bytes(1024))
+        c.send("input_audio_buffer.commit")
+        c.until("response.done")
+        self.assertIn(reply, self.prompt())
+
     def test_tools(self):
         c = self.connect(ONE, "Sunny.")
         c.send("session.update", session={"tools": TOOLS, "turn_detection": None})
