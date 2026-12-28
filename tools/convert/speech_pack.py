@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""speech_pack.py --breeze DIR --voice FILE --out PACK.basalt: the speech models `basalt --speech` loads, in one file.
+"""speech_pack.py --breeze DIR --voice FILE --transcribe DIR --out PACK.basalt: the speech models `basalt --speech` loads, in one file.
 
-Sections: `mouth/gguf`, the text-to-speech model with its voice, and `mouth/tokenizer/*` (speech_mouth.py)."""
+Sections: `mouth/gguf`, the text-to-speech model with its voice, and `mouth/tokenizer/*` (speech_mouth.py); `ear/gguf`, the
+speech-to-text model, and `ear/tokenizer/*` (speech_ear.py)."""
 from __future__ import annotations
 
 import argparse
@@ -12,6 +13,7 @@ import tempfile
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
 import model_sections as S  # noqa: E402
+import speech_ear  # noqa: E402
 import speech_mouth  # noqa: E402
 import tokenizer  # noqa: E402
 from model_file import ModelWriter  # noqa: E402
@@ -31,12 +33,14 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--breeze", required=True, metavar="DIR", help="the text-to-speech checkpoint")
     ap.add_argument("--voice", required=True, metavar="FILE", help="its voice: text, codes, rms and prompt as JSON")
+    ap.add_argument("--transcribe", required=True, metavar="DIR", help="the speech-to-text checkpoint")
     ap.add_argument("--out", required=True, metavar="PACK.basalt")
     a = ap.parse_args()
     try:
         gguf, kv = speech_mouth.build(a.breeze, a.voice)
         out = ModelWriter(a.out, exclusive=True)
         add_model(out, "mouth", gguf, kv)
+        add_model(out, "ear", *speech_ear.build(a.transcribe))
         out.close()
     except (S.ConvertError, OSError) as e:
         print(f"speech_pack: {e}", file=sys.stderr)
