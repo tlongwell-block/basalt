@@ -167,25 +167,31 @@ class Conversation:
         if len(self.history) >= 256:
             self.reset()
             raise ValueError("conversation full")
+        ended = self.started and self.quiet >= 8
+        partial = automatic and not ended and len(self.buffer) >= MAX_PCM
         pcm = bytes(self.buffer)
-        if self.started and self.quiet >= 8:
+        self.buffer.clear()
+        if partial:
+            # The cap can bisect an already classified detector frame.
+            self.buffer.extend(pcm[MAX_PCM:])
+            pcm = pcm[:MAX_PCM]
+        elif ended:
             pcm = pcm[:-6 * FRAME]
         elif not automatic:
             pcm += self.tail
             self.tail.clear()
-        self.buffer.clear()
         self.started = False
         self.quiet = self.voiced = 0
         self.send("input_audio_buffer.committed")
-        self.start(pcm)
+        self.start(pcm, partial=partial)
 
-    def start(self, pcm):
+    def start(self, pcm, *, partial=False):
         with self.lock:
             self.interrupt()
             self.cancel = WakeEvent()
-            self.task = self.worker.submit(self.respond, pcm, self.cancel)
+            self.task = self.worker.submit(self.respond, pcm, self.cancel, partial)
 
-    def respond(self, pcm, cancel):
+    def respond(self, pcm, cancel, partial):
         def check():
             if cancel.is_set():
                 raise InterruptedError
@@ -194,7 +200,7 @@ class Conversation:
             check()
             self.speech.reset_voice()
             if pcm:
-                with closing(self.speech.request("HEAR", pcm, cancel)) as heard:
+                with closing(self.speech.request("HEAR", pcm, cancel, partial=partial)) as heard:
                     transcript = next(heard).strip()
                 with self.lock:
                     check()
