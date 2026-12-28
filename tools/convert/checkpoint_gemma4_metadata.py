@@ -51,10 +51,13 @@ def tokenizer_kv(ck: C.Checkpoint) -> dict:
     added = {int(a["id"]): a for a in tj.get("added_tokens", [])}
     if max(rev) >= n_vocab:
         raise S.ConvertError(f"tokenizer.json: id {max(rev)} is beyond the vocabulary of {n_vocab}")
+    pairs = [mg if isinstance(mg, list) else mg.split(" ") for mg in model["merges"]]
+    # an added token the merges also use (a run of newlines or spaces) is an ordinary one: they reach it from its text
+    merged = {t for a, b in pairs for t in (a, b, a + b)}
     tokens, types, raw_of = [], [], {}
     seen = {}
     for i in range(n_vocab):
-        if i in added:
+        if i in added and (added[i].get("special") or added[i]["content"] not in merged):
             tokens.append(added[i]["content"])
             types.append(C.CONTROL if added[i].get("special") else C.USER_DEFINED)
             continue
@@ -74,8 +77,7 @@ def tokenizer_kv(ck: C.Checkpoint) -> dict:
         tokens.append(t if m else s)   # a byte-fallback token keeps its <0xNN> text (its byte spells a character's)
         types.append(BYTE if m else C.NORMAL)
     merges = []
-    for mg in model["merges"]:
-        a, b = mg if isinstance(mg, list) else mg.split(" ")
+    for a, b in pairs:
         if a not in raw_of or b not in raw_of or (a + b) not in raw_of:
             raise S.ConvertError(f"tokenizer.json: merge {a!r} {b!r} outside the vocabulary")
         merges.append(raw_of[a] + " " + raw_of[b])

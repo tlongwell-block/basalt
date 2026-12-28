@@ -17,9 +17,9 @@
 #include "basalt/core/graph.hpp"
 #include "basalt/kernels/bf16_bits.hpp"
 #include "basalt/kernels/sampler.hpp"
-#include "basalt/program/tokenizer.hpp"
 #include "basalt/throw.hpp"
 #include "codec.hpp"
+#include "phrase.hpp"
 #include "stack.hpp"
 
 namespace basalt::speech {
@@ -83,7 +83,7 @@ struct Output { int codes[kCodebooks]; float pcm[Mouth::kFrame]; };
 
 struct Mouth::State {
     Weights w;
-    program::Tokenizer tokenizer;
+    PhraseTokenizer tokenize;
     Stack text, talk, depth;
     Codec codec;
     const Matrix &text_table, &text_out, &audio_table, &head, &depth_in, &depth_heads;
@@ -108,8 +108,6 @@ struct Mouth::State {
     double energy = 0;
 
     State(const core::ModelFile& pack, uint64_t seed_);
-    void load_tokenizer(const core::ModelFile& pack);
-    std::vector<int32_t> tokens(std::string_view before, std::string_view text);
     void feed(int n);
     void feed_text(const std::vector<int32_t>& ids, bool continues);
     void capture();
@@ -118,7 +116,7 @@ struct Mouth::State {
 };
 
 Mouth::State::State(const core::ModelFile& pack, uint64_t seed_)
-    : w(pack.range("mouth/gguf"), {"text.table"}),
+    : w(pack.range("mouth/gguf"), {"text.table"}), tokenize(pack),
       text(w, "text", {.rows = kTextRows, .cells = kTextRows, .eps = 1e-6f, .gelu = true}),
       talk(w, "talk", {.rows = kTextRows + 1, .cells = kContext, .window = kContext}),
       depth(w, "depth", {.rows = 2, .cells = kCodebooks, .window = kCodebooks}),
@@ -129,7 +127,6 @@ Mouth::State::State(const core::ModelFile& pack, uint64_t seed_)
         text_out.rows != talk.width() || audio_table.cols != talk.width() || depth_in.cols != talk.width() ||
         depth_in.rows != depth.width())
         throw_runtime("speech: the shapes of the pack's text-to-speech model do not fit each other");
-    load_tokenizer(pack);
     const int width = talk.width();
     rows = device_array<float>((size_t) (kTextRows + 1) * width);
     out = device_array<float>((size_t) (kTextRows + 1) * width);
@@ -153,7 +150,7 @@ Mouth::State::State(const core::ModelFile& pack, uint64_t seed_)
     loudest = (float) meta("speech.voice.rms").num() * kLouder;
 
     // the voice: the reference's words, then its sound, which ends as a phrase does
-    feed_text(tokens(meta("speech.voice.prompt").s, meta("speech.voice.text").s), false);
+    feed_text(tokenize(meta("speech.voice.prompt").s, meta("speech.voice.text").s), false);
     const std::vector<MetaValue>& voice = meta("speech.voice.codes").items;   // [frames][codebooks]
     const size_t frames = voice.size() / kCodebooks;
     if (frames == 0 || voice.size() % kCodebooks != 0) throw_runtime("speech: a voice of %zu codes", voice.size());
@@ -175,32 +172,6 @@ Mouth::State::State(const core::ModelFile& pack, uint64_t seed_)
     capture();
 }
 
-void Mouth::State::load_tokenizer(const core::ModelFile& pack) {
-    std::vector<uint8_t> vocab, merges, types;
-    std::string err;
-    const auto view = [](const std::vector<uint8_t>& v) { return std::string_view((const char*) v.data(), v.size()); };
-    tokenizer.set_sentencepiece(true);
-    // the checkpoint splits nothing: the text between two control tokens is one piece
-    tokenizer.set_pretokenize([](const char*, size_t size, std::vector<size_t>& ends) {
-        ends.clear();
-        if (size > 0) ends.push_back(size);
-    });
-    if (!pack.read("mouth/tokenizer/vocab.json", vocab, err) || !pack.read("mouth/tokenizer/merges.txt", merges, err) ||
-        !pack.read("mouth/tokenizer/token_type.json", types, err) ||
-        !tokenizer.load(view(vocab), view(merges), view(types), err))
-        throw_runtime("speech: %s", err.c_str());
-}
-
-/// `before` with its control tokens, then `text` as plain text.
-std::vector<int32_t> Mouth::State::tokens(std::string_view before, std::string_view text) {
-    std::string all(before), err;
-    all += text;
-    std::vector<int32_t> ids;
-    if (!tokenizer.encode(all, true, {{before.size(), all.size()}}, {before.size()}, ids, err)) throw_invalid("speech: %s", err.c_str());
-    if (ids.size() > (size_t) kTextRows) throw_invalid("speech: a phrase of %zu tokens, the most is %d", ids.size(), kTextRows);
-    return ids;
-}
-
 /// Runs the first n of `rows` through the backbone.
 void Mouth::State::feed(int n) {
     const size_t bytes = (size_t) talk.width() * sizeof(float);
@@ -212,6 +183,7 @@ void Mouth::State::feed(int n) {
 
 /// Runs a text through its encoder and the backbone; `continues`: after the end of the phrase before it.
 void Mouth::State::feed_text(const std::vector<int32_t>& ids, bool continues) {
+    if (ids.size() > (size_t) kTextRows) throw_invalid("speech: a phrase of %zu tokens, the most is %d", ids.size(), kTextRows);
     const int n = (int) ids.size(), width = text.width();
     const uint16_t* table = text_table.bf16();
     for (int i = 0; i < n; ++i) {
@@ -279,7 +251,7 @@ void Mouth::State::capture() {
 
 /// Feeds the phrase, after the ones before it when they leave it room.
 void Mouth::State::start() {
-    const std::vector<int32_t> ids = tokens(prompt, phrase);
+    const std::vector<int32_t> ids = tokenize(prompt, phrase);
     Clock& now = clock_in[0];
     const int n = (int) ids.size(), count = words_in(phrase);
     limit = std::clamp(12 * n, 75, 384);
