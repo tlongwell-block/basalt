@@ -10,7 +10,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstring>
 #include <string>
 #include <vector>
 
@@ -21,6 +20,7 @@
 #include "codec.hpp"
 #include "phrase.hpp"
 #include "stack.hpp"
+#include "../stream.hpp"
 
 namespace basalt::speech {
 namespace {
@@ -46,35 +46,6 @@ int words_in(std::string_view text) {
     return words;
 }
 
-struct PinnedFree { void operator()(void* p) const { (void) cudaFreeHost(p); } };
-template <class T>
-std::unique_ptr<T[], PinnedFree> pinned_array(size_t n) {
-    void* p = nullptr;
-    check_cuda(cudaHostAlloc(&p, n * sizeof(T), cudaHostAllocDefault), "cannot pin host memory");
-    std::memset(p, 0, n * sizeof(T));
-    return std::unique_ptr<T[], PinnedFree>((T*) p);
-}
-
-struct Stream {
-    cudaStream_t s = nullptr;
-    cudaEvent_t done = nullptr;
-    Stream() {
-        int least = 0, greatest = 0;
-        check_cuda(cudaDeviceGetStreamPriorityRange(&least, &greatest), "cannot read the stream priorities");
-        check_cuda(cudaStreamCreateWithPriority(&s, cudaStreamNonBlocking, greatest), "cannot create a stream");
-        // a thread that waits for a frame sleeps: the text engine's threads need the cores
-        check_cuda(cudaEventCreateWithFlags(&done, cudaEventBlockingSync | cudaEventDisableTiming), "cannot create an event");
-    }
-    ~Stream() {
-        if (s) { (void) cudaStreamSynchronize(s); (void) cudaStreamDestroy(s); }
-        if (done) (void) cudaEventDestroy(done);
-    }
-    void wait() const {
-        check_cuda(cudaEventRecord(done, s), "cannot mark the end of a frame");
-        check_cuda(cudaEventSynchronize(done), "a frame failed");
-    }
-};
-
 /// What a frame's graph reads: the backbone's next position, the phrase's frame, the sampler's draws so far.
 struct Clock { int pos = 0, frame = 0, draws = 0; };
 struct Output { int codes[kCodebooks]; float pcm[Mouth::kFrame]; };
@@ -95,9 +66,9 @@ struct Mouth::State {
     DeviceArray<float> rows, out, hidden, near, logits, pcm;
     DeviceArray<int> codes, zeros;
     DeviceArray<Clock> clock;
-    std::unique_ptr<float[], PinnedFree> text_in;
-    std::unique_ptr<Clock[], PinnedFree> clock_in;
-    std::unique_ptr<Output[], PinnedFree> output;
+    PinnedArray<float> text_in;
+    PinnedArray<Clock> clock_in;
+    PinnedArray<Output> output;
     Stream stream;              // after the memory its work uses, so it drains before that is freed
     core::CapturedGraph frame;
 
