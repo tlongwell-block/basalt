@@ -2,9 +2,12 @@
 //
 // The voice detector runs on the caller's thread: a window takes it microseconds, and it must notice a voice while the
 // card makes sound. The other two models share one thread, which gives each a short piece of work in turn, so a recording
-// is heard between two frames of a phrase and a HUSH waits for one piece at most.
+// is heard between two frames of a phrase and a HUSH waits for one piece at most. A frame takes a fraction of the 80 ms it
+// plays for: once a listener has kLead of sound in hand, the next frame waits until it is due, and the card is the text
+// model's until then.
 #include "basalt/speech/worker.hpp"
 
+#include <algorithm>
 #include <condition_variable>
 #include <cstring>
 #include <deque>
@@ -18,6 +21,7 @@
 #include "base64.hpp"
 #include "basalt/core/model_file.hpp"
 #include "basalt/core/on_device.hpp"
+#include "basalt/platform/clock.hpp"
 #include "basalt/program/community_row.hpp"
 #include "basalt/protocol.hpp"
 #include "basalt/speech/ear.hpp"
@@ -27,6 +31,9 @@
 
 namespace basalt::speech {
 namespace {
+
+using Clock = std::chrono::steady_clock;
+constexpr std::chrono::milliseconds kLead{400}, kFrameTime{1000 * Mouth::kFrame / Mouth::kRate};
 
 core::ModelFile open_pack(const std::string& path) {
     core::ModelFile pack;
@@ -78,6 +85,7 @@ struct Worker::State {
     bool hearing = false, saying = false;
     int frame = 0;
     std::string last_said;
+    Clock::time_point played;   // when a listener has heard all the sound so far
     // both
     std::mutex mu;
     std::condition_variable wake;
@@ -127,13 +135,15 @@ void Worker::State::run() {
         std::deque<std::string> lines;
         {
             std::unique_lock<std::mutex> lock(mu);
-            wake.wait(lock, [&] { return ending || !inbox.empty() || !hears.empty() || !says.empty(); });
+            const auto called = [&] { return ending || !inbox.empty() || !hears.empty(); };
+            if (says.empty()) wake.wait(lock, called);
+            else wake.wait_until(lock, played - kLead, called);
             if (ending) return;
             lines.swap(inbox);
         }
         for (const std::string& line : lines) obey(line);
         if (!hears.empty()) attempt(hears, hearing, [&] { hear(); });
-        if (!says.empty()) attempt(says, saying, [&] { say(); });
+        if (!says.empty() && Clock::now() >= played - kLead) attempt(says, saying, [&] { say(); });
     }
 }
 
@@ -147,7 +157,10 @@ void Worker::State::obey(std::string_view line) {
 }
 
 void Worker::State::hush(const std::string& id) {
-    if (id == last_said) mouth.reset();
+    if (id == last_said) {
+        mouth.reset();
+        played = {};
+    }
     for (auto* tasks : {&hears, &says})
         for (auto t = tasks->begin(); t != tasks->end(); ++t) {
             if (t->id != id) continue;
@@ -195,6 +208,7 @@ void Worker::State::say() {
     }
     Mouth::Pcm pcm;
     if (mouth.next(pcm)) {
+        played = std::max(played, Clock::now()) + kFrameTime;
         std::string audio = std::to_string(frame++) + " ";
         to_base64(pcm.data(), sizeof pcm, audio);
         return reply("AUDIO", task.id, audio);
