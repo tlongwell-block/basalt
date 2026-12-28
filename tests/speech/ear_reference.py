@@ -14,6 +14,7 @@ otherwise:
     tokens.i32     the prompt, then the greedy tokens   [prompt + tokens]
     logits.f32     the logits after each of them        [prompt + tokens][16384]
     text.txt       the transcript
+    language.txt   --language
 
 Rows past the clip's end are left out: they are zero or masked in the reference."""
 import argparse
@@ -72,6 +73,7 @@ def main():
         save("logits", model(input_features=mel.to(dtype), attention_mask=mask, decoder_input_ids=torch.tensor([ids])).logits[0])
         text = tokenizer.decode(ids, skip_special_tokens=True).strip()
         (out / "text.txt").write_text(text, encoding="utf-8")
+        (out / "language.txt").write_text(a.language, encoding="utf-8")
         print(f"{out.name}: {frames} frames, {rows} rows, {len(ids) - len(prompt)} tokens: {text}", flush=True)
 
 

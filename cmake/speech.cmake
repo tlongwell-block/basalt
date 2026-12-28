@@ -1,10 +1,11 @@
 # cmake/speech.cmake - speech in and out beside the text model, and its tests.
 # Included from the top-level CMakeLists.txt at its place in the order.
 
-# the host half: log-mel rows, clips, transcripts
-add_library(speech_host STATIC src/speech/ear/clip.cpp src/speech/ear/log_mel.cpp src/speech/ear/transcript.cpp)
+# the host half: log-mel rows, clips and transcripts, and the speech detector
+add_library(speech_host STATIC src/speech/ear/clip.cpp src/speech/ear/log_mel.cpp src/speech/ear/transcript.cpp
+            src/speech/vad/vad.cpp)
 target_include_directories(speech_host PUBLIC include src/speech/ear)
-target_link_libraries(speech_host PUBLIC tokenizer PRIVATE json warnings)
+target_link_libraries(speech_host PUBLIC tokenizer model_file PRIVATE json warnings)
 add_library(speech STATIC src/speech/kernels.cu src/speech/ear/ear_kernels.cu src/speech/weights.cpp
             src/speech/ear/ear.cpp src/speech/ear/network.cpp
             src/speech/mouth/codec.cpp src/speech/mouth/mouth.cpp src/speech/mouth/phrase.cpp src/speech/mouth/stack.cpp)
@@ -23,6 +24,10 @@ if(BUILD_TESTING)
   # it against the reference implementation's stages (needs the weights and tests/speech/ear_reference.py's output; run by hand)
   add_executable(ear_cpu_parity tests/speech/ear_cpu_parity.cpp)
   target_link_libraries(ear_cpu_parity PRIVATE ear_cpu warnings)
+  # the speech detector against the original's probabilities (CPU; needs a speech pack and tests/speech/vad_reference.py's
+  # output; run by hand)
+  add_executable(vad_parity tests/speech/vad_parity.cpp)
+  target_link_libraries(vad_parity PRIVATE speech_host warnings)
   # the network's own kernels against plain loops on random rows (GPU, synthetic, no model)
   add_executable(ear_kernels_parity tests/speech/ear_kernels_parity.cpp)
   target_include_directories(ear_kernels_parity PRIVATE src/speech ${_gpu_include_directories})

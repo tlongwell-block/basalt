@@ -2,8 +2,8 @@
 //
 //   ear_cuda_parity <speech pack> <reference dir>...
 //
-// Each directory is one clip's from tests/speech/ear_reference.py, made with --language en. First the network alone, stage by stage
-// on the reference's tokens: the relative L2 error of each stage, and how often the likeliest token is the reference's. Then
+// Each directory is one clip's from tests/speech/ear_reference.py. First the network alone, stage by
+// stage on the reference's tokens: the relative L2 error of each stage, and that the likeliest token is the reference's. Then
 // the clip as a recording through Ear: its text must be the reference's; the time from begin() to the text is printed.
 // Exits 1 when an error is above the gate, or a token or a text differs.
 #include <cmath>
@@ -76,12 +76,16 @@ void network_stages(ear::Network& network, const Stream& stream, const std::stri
 void recording(Ear& ear, const std::string& dir) {
     std::vector<int16_t> pcm;
     for (const float v : read_raw<float>(dir + "pcm.f32")) pcm.push_back((int16_t) std::lrint(v * 32768.f));
-    const std::vector<char> want = read_raw<char>(dir + "text.txt");
-    std::string text(want.begin(), want.end());
-    while (text.ends_with('\n')) text.pop_back();
+    const auto line = [&](const char* file) {
+        const std::vector<char> bytes = read_raw<char>(dir + file);
+        std::string s(bytes.begin(), bytes.end());
+        while (s.ends_with('\n')) s.pop_back();
+        return s;
+    };
+    const std::string text = line("text.txt"), language = line("language.txt");
     for (int pass = 0; pass < 2; ++pass) {   // the second is the one to time
         const auto from = std::chrono::steady_clock::now();
-        ear.begin(pcm, "en");
+        ear.begin(pcm, language);
         int slices = 1;
         while (ear.next()) ++slices;
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count();
