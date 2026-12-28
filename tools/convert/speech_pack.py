@@ -1,0 +1,49 @@
+#!/usr/bin/env python3
+"""speech_pack.py --breeze DIR --voice FILE --out PACK.basalt: the speech models `basalt --speech` loads, in one file.
+
+Sections: `mouth/gguf`, the text-to-speech model with its voice, and `mouth/tokenizer/*` (speech_mouth.py)."""
+from __future__ import annotations
+
+import argparse
+import pathlib
+import sys
+import tempfile
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
+
+import model_sections as S  # noqa: E402
+import speech_mouth  # noqa: E402
+import tokenizer  # noqa: E402
+from model_file import ModelWriter  # noqa: E402
+
+TABLES = ("vocab.json", "merges.txt", "token_type.json")
+
+
+def add_model(out: ModelWriter, name: str, gguf, tokenizer_kv: dict) -> None:
+    out.add_chunks(f"{name}/gguf", gguf.chunks())
+    with tempfile.TemporaryDirectory() as d:
+        tokenizer.extract_metadata(tokenizer_kv, d)
+        for table in TABLES:
+            out.add_file(f"{name}/tokenizer/{table}", str(pathlib.Path(d) / "tokenizer" / table))
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--breeze", required=True, metavar="DIR", help="the text-to-speech checkpoint")
+    ap.add_argument("--voice", required=True, metavar="FILE", help="its voice: text, codes, rms and prompt as JSON")
+    ap.add_argument("--out", required=True, metavar="PACK.basalt")
+    a = ap.parse_args()
+    try:
+        gguf, kv = speech_mouth.build(a.breeze, a.voice)
+        out = ModelWriter(a.out, exclusive=True)
+        add_model(out, "mouth", gguf, kv)
+        out.close()
+    except (S.ConvertError, OSError) as e:
+        print(f"speech_pack: {e}", file=sys.stderr)
+        return 1
+    print(f"{a.out}: {pathlib.Path(a.out).stat().st_size / 2**30:.2f} GiB")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
