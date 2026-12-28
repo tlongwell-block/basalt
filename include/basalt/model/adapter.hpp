@@ -103,6 +103,7 @@ struct LoadRequest {
     int64_t max_context = 0;          ///< --max-context, or the default every model shares
     int sessions = 1;                 ///< sessions the model will be asked for (its slots)
     bool vision = false;              ///< --vision: requests may carry images (each slot keeps buffers for one)
+    bool speech = false;              ///< --speech: speech runs on the main card, in streams of the greatest priority
     std::string expert_profile;       ///< the routing order of the experts (empty: the file's own order)
     std::string expert_profile_save;  ///< nonempty: learn from the serving session's decode lookups
     double expert_profile_save_min = 0;

@@ -382,10 +382,12 @@ bool batch_init(BatchScratch& b, const Geometry& g, int rows, int verify_rows, i
 }
 
 // The sessions' one stream, the prompt path and the batch window's scratch.
-bool Mistral5Model::shared_init(std::string& err) {
+bool Mistral5Model::shared_init(bool speech, std::string& err) {
     if (tp2_) return shared_init_tp2(err);
     int prio_least = 0, prio_greatest = 0;
     cudaDeviceGetStreamPriorityRange(&prio_least, &prio_greatest);
+    // Speech has a deadline of 80 ms, a decode window none: its kernels go first.
+    if (speech && prio_greatest < 0) ++prio_greatest;
     // Let the mixer's short kernels run between waves of the routed products.
     if (cudaStreamCreateWithPriority(&stream_[0], cudaStreamNonBlocking, prio_greatest) != cudaSuccess ||
         cudaStreamCreateWithPriority(&side_[0], cudaStreamNonBlocking, 0) != cudaSuccess) {

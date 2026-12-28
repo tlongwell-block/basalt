@@ -8,9 +8,10 @@ target_include_directories(speech_host PUBLIC include src/speech/ear)
 target_link_libraries(speech_host PUBLIC tokenizer model_file PRIVATE json warnings)
 add_library(speech STATIC src/speech/kernels.cu src/speech/ear/ear_kernels.cu src/speech/weights.cpp
             src/speech/ear/ear.cpp src/speech/ear/network.cpp
-            src/speech/mouth/codec.cpp src/speech/mouth/mouth.cpp src/speech/mouth/phrase.cpp src/speech/mouth/stack.cpp)
+            src/speech/mouth/codec.cpp src/speech/mouth/mouth.cpp src/speech/mouth/phrase.cpp src/speech/mouth/stack.cpp
+            src/speech/worker.cpp)
 target_include_directories(speech PUBLIC include PRIVATE ${_gpu_include_directories})
-target_link_libraries(speech PUBLIC speech_host kernels model_file PRIVATE warnings ${_gpu_runtime_target})
+target_link_libraries(speech PUBLIC speech_host kernels model_file PRIVATE engine_session warnings ${_gpu_runtime_target})
 
 if(BUILD_TESTING)
   # the log-mel rows, the cutting of recordings, the prompt and the tokens as text against the reference's

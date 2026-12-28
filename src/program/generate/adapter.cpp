@@ -26,6 +26,7 @@
 #include "basalt/platform/file.hpp"
 #include "basalt/platform/process.hpp"
 #include "basalt/program/options.hpp"
+#include "basalt/speech/worker.hpp"
 #include "basalt/kernels/sampler.hpp"
 #include "basalt/protocol.hpp"
 #include <cuda_runtime.h>
@@ -391,6 +392,7 @@ bool load_request(const basalt::program::CommonOptions& o, const basalt::core::M
     lreq.max_context = o.max_context;
     lreq.sessions = std::max(o.batch, 1);
     lreq.vision = o.vision;
+    lreq.speech = !o.speech.empty();
     lreq.expert_profile = o.expert_profile;
     if (o.serve && !o.expert_profile_save.empty()) {
         if (!basalt::core::check_profile_save_path(o.expert_profile_save, o.model, err)) return false;
@@ -501,6 +503,8 @@ int run_session_model(basalt::program::CommonOptions& o, const basalt::model::Mo
         const basalt::core::GpuLeftRunningExit left_running;
         basalt::model::LoadRequest lreq;
         if (std::string err; !load_request(o, model_file, *adapter, lreq, err)) return fatal_start_error(err);
+        std::unique_ptr<basalt::speech::Worker> speech;   // first: the model sizes its expert cache by the VRAM left
+        if (lreq.speech) speech = std::make_unique<basalt::speech::Worker>(o.speech, o.gpus.cards.front().device);
         const basalt::model::Result r = adapter->start(lreq, started);
         if (!r.ok() || started.sessions.empty()) return fatal_start_error(r.message);
         if (o.gpus.cards.size() > 1) {   // the start line after the load: each card's part as the model reports it
@@ -513,7 +517,7 @@ int run_session_model(basalt::program::CommonOptions& o, const basalt::model::Mo
         if (o.stop_eos) stop = o.eos_ids;
         if (started.model->context() != 0) o.max_context = started.model->context();
         if (o.batch > 0) o.batch = (int) started.sessions.size();   // a model may make fewer slots than asked (the memory left)
-        if (o.serve) return basalt::program::serve::run_session(o, model_file, *adapter, started);
+        if (o.serve) return basalt::program::serve::run_session(o, model_file, *adapter, started, speech.get());
         if (o.diag_batch_check) {   // every session's windows alone from a fresh start against the same windows in company, bitwise
             if (o.tokens.empty()) return fatal_start_error("empty prompt: supply --tokens or --tokens-file");
             std::vector<basalt::model::ModelSession*> ss;

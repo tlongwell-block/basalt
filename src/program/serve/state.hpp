@@ -62,6 +62,8 @@
 #include <thread>
 #include <vector>
 
+namespace basalt::speech { class Worker; }
+
 namespace basalt::program::serve {
 
 namespace cli = basalt::program::cli;
@@ -149,6 +151,7 @@ public:
     virtual void after_input_start() {}
     virtual void print_info() = 0;   // the INFO line
     virtual void at_exit() {}
+    basalt::speech::Worker* speech_ = nullptr;   ///< takes its lines on the reader thread; set before the input starts
     /// The pack's tokenizer rule, set before the input starts.
     basalt::model::ModelAdapter::PreTokenizer pre_{};
     std::vector<basalt::model::ModelAdapter::PreTokenizer> pres_;   // the ones the pack's tokenizer.json may name
