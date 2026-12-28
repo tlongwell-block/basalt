@@ -1,6 +1,8 @@
 // src/speech/mouth/stack.cpp - see stack.hpp.
 #include "stack.hpp"
 
+#include <algorithm>
+
 #include "basalt/kernels/dense_ops.hpp"
 #include "basalt/throw.hpp"
 
@@ -54,6 +56,7 @@ Stack::Stack(const Weights& weights, const std::string& name, const StackPlan& p
     mixed_ = device_array<float>((size_t) plan.rows * first.o->cols);
     gated_ = device_array<float>((size_t) plan.rows * 2 * ffn_);
     hidden_ = device_array<float>((size_t) plan.rows * ffn_);
+    scratch_ = device_array<uint8_t>(product_scratch_bytes(std::max({width_, first.o->cols, ffn_}), plan.rows));
 }
 
 void Stack::run(float* x, float* out, int T, Position pos, void* stream) {
@@ -62,15 +65,15 @@ void Stack::run(float* x, float* out, int T, Position pos, void* stream) {
     kernels::rms_norm_rows(x, layers_.front().norm1, out, T, width_, plan_.eps, stream);
     for (size_t i = 0; i < layers_.size(); ++i) {
         const Layer& l = layers_[i];
-        product(*l.qkv, out, heads_.get(), T, stream);
+        product(*l.qkv, out, heads_.get(), T, stream, scratch_.get());
         prepare_heads(heads_.get(), l.q_norm, l.k_norm, plan_.eps, l.rope, shape_, pos, T, l.k, l.v, stream);
         attend(heads_.get(), l.k, l.v, shape_, pos, T, mixed_.get(), stream);
-        product(*l.o, mixed_.get(), out, T, stream);
+        product(*l.o, mixed_.get(), out, T, stream, scratch_.get());
         residual_norm(x, out, nullptr, l.post1, l.norm2, out, T, width_, plan_.eps, stream);
-        product(*l.gu, out, gated_.get(), T, stream);
+        product(*l.gu, out, gated_.get(), T, stream, scratch_.get());
         if (plan_.gelu) gelu_gate(gated_.get(), hidden_.get(), T, ffn_, stream);
         else kernels::swiglu_scaled(gated_.get(), gated_.get() + ffn_, nullptr, nullptr, hidden_.get(), T, ffn_, 2 * ffn_, stream);
-        product(*l.down, hidden_.get(), out, T, stream);
+        product(*l.down, hidden_.get(), out, T, stream, scratch_.get());
         residual_norm(x, out, nullptr, l.post2, i + 1 < layers_.size() ? layers_[i + 1].norm1 : norm_, out, T, width_, plan_.eps, stream);
     }
 }

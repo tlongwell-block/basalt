@@ -18,6 +18,7 @@ import model_sections as S
 from checkpoint_file import Checkpoint
 from checkpoint_gemma4_metadata import tokenizer_kv
 from gguf_writer import GGUFWriter
+from quant_codecs import _bf16_to_f32, q8_0
 
 CODES = 2048            # the codes of a codebook; the entries past them are never drawn
 CODEBOOKS = 16
@@ -85,18 +86,21 @@ class Mouth:
         bits = bits.reshape(-1, bits.shape[-1])
         self.w.add_raw(name, [bits.shape[1], bits.shape[0]], "BF16", np.ascontiguousarray(bits, "<u2").tobytes())
 
+    def q8(self, name: str, bits: np.ndarray) -> None:
+        self.w.add_raw(name, [bits.shape[1], bits.shape[0]], "Q8_0", q8_0(_bf16_to_f32(np.ascontiguousarray(bits))))
+
     def f32(self, name: str, values: np.ndarray) -> None:
         values = np.ascontiguousarray(values, "<f4")
         self.w.add_raw(name, list(values.shape[::-1]), "F32", values.tobytes())
 
     # ---- the transformers
-    def layers(self, out: str, source: str, count: int, norms: dict[str, str], offset: float) -> None:
+    def layers(self, out: str, source: str, count: int, norms: dict[str, str], offset: float, matrix) -> None:
         for i in range(count):
             at, to = f"{source}.layers.{i}.", f"{out}.{i}."
-            self.bf16(to + "qkv", np.concatenate([self.bits(f"{at}self_attn.{p}_proj.weight") for p in "qkv"]))
-            self.bf16(to + "o", self.bits(at + "self_attn.o_proj.weight"))
-            self.bf16(to + "gu", np.concatenate([self.bits(f"{at}mlp.{p}_proj.weight") for p in ("gate", "up")]))
-            self.bf16(to + "down", self.bits(at + "mlp.down_proj.weight"))
+            matrix(to + "qkv", np.concatenate([self.bits(f"{at}self_attn.{p}_proj.weight") for p in "qkv"]))
+            matrix(to + "o", self.bits(at + "self_attn.o_proj.weight"))
+            matrix(to + "gu", np.concatenate([self.bits(f"{at}mlp.{p}_proj.weight") for p in ("gate", "up")]))
+            matrix(to + "down", self.bits(at + "mlp.down_proj.weight"))
             for name, tensor in norms.items():
                 self.f32(to + name, self.values(f"{at}{tensor}.weight") + np.float32(offset))
         self.f32(out + ".norm", self.values(source + ".norm.weight") + np.float32(offset))
@@ -113,7 +117,7 @@ class Mouth:
         self.bf16("text.table", self.bits("text_encoder.embed_tokens.weight"))
         self.layers("text", "text_encoder", count,
                     {"norm1": "pre_self_attn_layernorm", "post1": "post_self_attn_layernorm", "norm2": "pre_feedforward_layernorm",
-                     "post2": "post_feedforward_layernorm", "q_norm": "self_attn.q_norm", "k_norm": "self_attn.k_norm"}, 1.0)
+                     "post2": "post_feedforward_layernorm", "q_norm": "self_attn.q_norm", "k_norm": "self_attn.k_norm"}, 1.0, self.q8)
         self.bf16("text.out", self.bits("text_encoder_proj.weight"))
 
     def talk(self) -> None:
@@ -123,7 +127,7 @@ class Mouth:
         self.f32("talk.rope", np.tile(rope, (count, 1)))
         self.layers("talk", "backbone_model", count,
                     {"norm1": "input_layernorm", "norm2": "post_attention_layernorm", "q_norm": "self_attn.q_norm",
-                     "k_norm": "self_attn.k_norm"}, 0.0)
+                     "k_norm": "self_attn.k_norm"}, 0.0, self.q8)
         self.bf16("talk.table", self.bits("depth_decoder.model.embed_tokens.weight"))   # shared with the backbone
         self.bf16("talk.head", self.bits("lm_head.weight")[[*range(CODES), END]])
 
@@ -133,7 +137,7 @@ class Mouth:
         rope = inv_freq(need(cfg, "head_dim", "depth_decoder_config"), need(cfg, "rope_theta", "depth_decoder_config"),
                         cfg.get("rope_scaling"))
         self.f32("depth.rope", np.tile(rope, (count, 1)))
-        self.layers("depth", "depth_decoder.model", count, {"norm1": "input_layernorm", "norm2": "post_attention_layernorm"}, 0.0)
+        self.layers("depth", "depth_decoder.model", count, {"norm1": "input_layernorm", "norm2": "post_attention_layernorm"}, 0.0, self.q8)
         self.bf16("depth.in", self.bits("depth_decoder.model.inputs_embeds_projector.weight"))
         self.bf16("depth.head", self.bits("depth_decoder.codebooks_head.weight").transpose(0, 2, 1)[:, :CODES])
 

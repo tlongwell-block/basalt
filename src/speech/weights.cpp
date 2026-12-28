@@ -8,12 +8,14 @@
 #include "basalt/core/cuda_error.hpp"
 #include "basalt/kernels/bf16_gemv.hpp"
 #include "basalt/kernels/dense_ops.hpp"
+#include "basalt/kernels/native_mmvq.hpp"
+#include "basalt/kernels/window_gemm.hpp"
 #include "basalt/throw.hpp"
 
 namespace basalt::speech {
 namespace {
 
-constexpr uint32_t kF32 = 0, kBf16 = 30;   // GGUF type ids
+constexpr uint32_t kF32 = 0, kQ8 = 8, kBf16 = 30;   // GGUF type ids
 
 size_t aligned(size_t n) { return (n + 255) & ~(size_t) 255; }
 
@@ -45,24 +47,30 @@ const uint16_t* Matrix::bf16() const {
     return (const uint16_t*) data;
 }
 
+bool Matrix::q8() const { return type == kQ8; }
+
 Weights::Weights(const core::FileRange& gguf, std::initializer_list<std::string_view> on_host)
     : file_(gguf.path, gguf.offset, gguf.bytes) {
     const auto stays = [&](const TensorInfo& t) { return std::find(on_host.begin(), on_host.end(), t.name) != on_host.end(); };
-    size_t bytes = 0;
+    size_t bytes = 0, q8_bytes = 0;
     for (const TensorInfo& t : file_.tensors()) {
         const uint64_t n = tensor_payload_bytes(t);
         if (n == 0 || n > gguf.bytes || t.offset > gguf.bytes - n || file_.data_start() + t.offset > gguf.bytes - n)
             throw_runtime("speech: tensor %s lies outside its section", t.name.c_str());
-        if (!stays(t)) bytes += aligned(n);
+        if (stays(t)) continue;
+        bytes += aligned(n);
+        if (t.type == kQ8) q8_bytes = std::max<size_t>(q8_bytes, n);
     }
     block_ = device_array<uint8_t>(std::max<size_t>(bytes, 1));
+    const DeviceArray<uint8_t> blocks = device_array<uint8_t>(std::max<size_t>(q8_bytes, 1));   // a Q8_0 weight as stored
     uint8_t* next = block_.get();
     for (const TensorInfo& t : file_.tensors()) {
         Matrix m{file_.tensor_data(t), 0, (int) t.shape.at(0), t.type};
         m.rows = (int) (t.elements() / t.shape[0]);
         if (!stays(t)) {
             const size_t n = tensor_payload_bytes(t);
-            check_cuda(cudaMemcpy(next, m.data, n, cudaMemcpyHostToDevice), "cannot copy weights to the card");
+            check_cuda(cudaMemcpy(m.q8() ? blocks.get() : next, m.data, n, cudaMemcpyHostToDevice), "cannot copy weights to the card");
+            if (m.q8()) kernels::wgemm::q8_planes(blocks.get(), m.rows, m.cols, next, nullptr);
             m.data = next;
             next += aligned(n);
         }
@@ -81,8 +89,13 @@ const Matrix& Weights::at(const std::string& name) const {
     return *m;
 }
 
-void product(const Matrix& w, const float* x, float* y, int T, void* stream) {
-    if (w.type == kF32) kernels::f32_rows_dot(x, w.f32(), y, T, w.rows, w.cols, stream);
+size_t product_scratch_bytes(int cols, int T) { return kernels::native_q8_1_bytes(cols, T); }
+
+void product(const Matrix& w, const float* x, float* y, int T, void* stream, void* scratch) {
+    if (w.q8()) {
+        kernels::native_quantize_q8_1(x, scratch, w.cols, T, stream);
+        kernels::native_q8_planes_mmvq(w.data, scratch, y, w.cols, w.rows, T, stream);
+    } else if (w.type == kF32) kernels::f32_rows_dot(x, w.f32(), y, T, w.rows, w.cols, stream);
     else if (T == 1) kernels::bf16_gemv_fp32_mmvf(x, w.bf16(), y, w.cols, w.rows, stream);
     else kernels::bf16_gemv_fp32_mmvf_multi(x, w.cols, w.bf16(), y, w.rows, w.cols, w.rows, T, stream);
 }

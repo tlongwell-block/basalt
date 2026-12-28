@@ -4,6 +4,7 @@
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 
+#include <algorithm>
 #include <type_traits>
 
 #include "basalt/throw.hpp"
@@ -26,6 +27,17 @@ __device__ __forceinline__ float warp_sum(float v) {
     return v;
 }
 
+// the sum of every thread's v, over at most 32 warps
+__device__ __forceinline__ float block_sum(float v, float* part) {
+    const int lane = threadIdx.x & 31, warps = blockDim.x >> 5;
+    v = warp_sum(v);
+    if (lane == 0) part[threadIdx.x >> 5] = v;
+    __syncthreads();
+    v = warp_sum(lane < warps ? part[lane] : 0.f);
+    __syncthreads();
+    return v;
+}
+
 template <class W>
 __global__ void sum_rows_k(const W* table, const int* ids, int groups, int stride, int cols, float* out) {
     const int c = blockIdx.x * blockDim.x + threadIdx.x;
@@ -37,7 +49,7 @@ __global__ void sum_rows_k(const W* table, const int* ids, int groups, int strid
 
 // a block a row, a warp a head: the queries' heads, then the keys', then the values'
 template <int D>
-__global__ void prepare_heads_k(float* qkv, const float* q_norm, const float* k_norm, float eps, const float* inv_freq,
+__global__ void __launch_bounds__(1024) prepare_heads_k(float* qkv, const float* q_norm, const float* k_norm, float eps, const float* inv_freq,
                                 HeadShape s, Position pos, __half* kc, __half* vc) {
     constexpr int V = D / 32;
     const int t = blockIdx.x, lane = threadIdx.x & 31, p = at(pos) + t;
@@ -81,11 +93,11 @@ __global__ void prepare_heads_k(float* qkv, const float* q_norm, const float* k_
     }
 }
 
-// a block a row and head: each warp takes every eighth position, its own running softmax, and the first warp merges them
+// a block a row and head: each warp takes every 32nd position, its own running softmax, and the first warp merges them
 template <int D>
-__global__ void __launch_bounds__(256) attend_k(const float* qkv, const __half* kc, const __half* vc, HeadShape s,
+__global__ void __launch_bounds__(1024) attend_k(const float* qkv, const __half* kc, const __half* vc, HeadShape s,
                                                 Position pos, int T, float* out) {
-    constexpr int V = D / 32, W = 8;
+    constexpr int V = D / 32, W = 32;
     __shared__ float top[W], mass[W], part[W][D];
     const int t = blockIdx.y, h = blockIdx.x, lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
     const int p = at(pos) + t;
@@ -120,45 +132,37 @@ __global__ void __launch_bounds__(256) attend_k(const float* qkv, const __half* 
     float best = -INFINITY, total = 0.f;
 #pragma unroll
     for (int w = 0; w < W; ++w) best = fmaxf(best, top[w]);
-    float f[W];
+    const int c = threadIdx.x;
+    if (c >= D) return;
+    float v = 0.f;
 #pragma unroll
-    for (int w = 0; w < W; ++w) { f[w] = expf(top[w] - best); total += f[w] * mass[w]; }
-    for (int c = threadIdx.x; c < D; c += blockDim.x) {
-        float v = 0.f;
-#pragma unroll
-        for (int w = 0; w < W; ++w) v += f[w] * part[w][c];
-        out[((size_t) t * s.heads + h) * D + c] = v / total;
+    for (int w = 0; w < W; ++w) {
+        const float f = expf(top[w] - best);
+        total += f * mass[w];
+        v += f * part[w][c];
     }
+    out[((size_t) t * s.heads + h) * D + c] = v / total;
 }
 
-__global__ void __launch_bounds__(128) residual_norm_k(float* x, const float* y, const float* bias, const float* post,
+__global__ void __launch_bounds__(1024) residual_norm_k(float* x, const float* y, const float* bias, const float* post,
                                                        const float* w, float* out, int cols, float eps) {
-    __shared__ float part[4];
-    const int warp = threadIdx.x >> 5;
+    __shared__ float part[32];
     x += (size_t) blockIdx.x * cols;
     y += (size_t) blockIdx.x * cols;
     out += (size_t) blockIdx.x * cols;
-    const auto block_sum = [&](float v) {
-        v = warp_sum(v);
-        if ((threadIdx.x & 31) == 0) part[warp] = v;
-        __syncthreads();
-        v = part[0] + part[1] + part[2] + part[3];
-        __syncthreads();
-        return v;
-    };
     float in = 1.f, sq = 0.f;
     if (post) {
-        for (int c = threadIdx.x; c < cols; c += 128) sq += y[c] * y[c];
-        in = rsqrtf(block_sum(sq) / cols + eps);
+        for (int c = threadIdx.x; c < cols; c += blockDim.x) sq += y[c] * y[c];
+        in = rsqrtf(block_sum(sq, part) / cols + eps);
         sq = 0.f;
     }
-    for (int c = threadIdx.x; c < cols; c += 128) {
+    for (int c = threadIdx.x; c < cols; c += blockDim.x) {
         const float v = x[c] + (post ? y[c] * in * post[c] : y[c]) + (bias ? bias[c] : 0.f);
         x[c] = v;
         sq += v * v;
     }
-    const float inv = rsqrtf(block_sum(sq) / cols + eps);
-    for (int c = threadIdx.x; c < cols; c += 128) out[c] = x[c] * inv * w[c];
+    const float inv = rsqrtf(block_sum(sq, part) / cols + eps);
+    for (int c = threadIdx.x; c < cols; c += blockDim.x) out[c] = x[c] * inv * w[c];
 }
 
 __global__ void gelu_gate_k(const float* gu, float* h, int64_t n, int width) {
@@ -198,17 +202,9 @@ __global__ void unfold_k(Ring ring, const int* step, int T, int taps, int dilati
 __global__ void __launch_bounds__(128) depthwise_norm_k(Ring ring, const int* step, const float* w, const float* bias,
                                                         const float* norm_w, const float* norm_b, float eps, int T, float* out) {
     __shared__ float part[4];
-    const int t = blockIdx.x, warp = threadIdx.x >> 5, cols = ring.cols;
+    const int t = blockIdx.x, cols = ring.cols;
     const int first = (int) ((int64_t) *step * T % ring.rows);
     out += (size_t) t * cols;
-    const auto block_sum = [&](float v) {
-        v = warp_sum(v);
-        if ((threadIdx.x & 31) == 0) part[warp] = v;
-        __syncthreads();
-        v = part[0] + part[1] + part[2] + part[3];
-        __syncthreads();
-        return v;
-    };
     float sum = 0.f;
     for (int c = threadIdx.x; c < cols; c += 128) {
         float v = bias[c];
@@ -221,10 +217,10 @@ __global__ void __launch_bounds__(128) depthwise_norm_k(Ring ring, const int* st
         out[c] = v;
         sum += v;
     }
-    const float mean = block_sum(sum) / cols;
+    const float mean = block_sum(sum, part) / cols;
     float sq = 0.f;
     for (int c = threadIdx.x; c < cols; c += 128) { const float d = out[c] - mean; sq += d * d; }
-    const float inv = rsqrtf(block_sum(sq) / cols + eps);
+    const float inv = rsqrtf(block_sum(sq, part) / cols + eps);
     for (int c = threadIdx.x; c < cols; c += 128) out[c] = (out[c] - mean) * inv * norm_w[c] + norm_b[c];
 }
 
@@ -266,19 +262,19 @@ void sum_rows(const float* table, const int* ids, int groups, int stride, int co
 void prepare_heads(float* qkv, const float* q_norm, const float* k_norm, float eps, const float* inv_freq, HeadShape s,
                    Position pos, int T, uint16_t* k, uint16_t* v, void* stream) {
     with_width(s.head_dim, [&](auto d) {
-        prepare_heads_k<d()><<<(unsigned) T, 256, 0, on(stream)>>>(qkv, q_norm, k_norm, eps, inv_freq, s, pos, (__half*) k, (__half*) v);
+        prepare_heads_k<d()><<<(unsigned) T, 32 * std::min(32, s.heads + 2 * s.kv_heads), 0, on(stream)>>>(qkv, q_norm, k_norm, eps, inv_freq, s, pos, (__half*) k, (__half*) v);
     });
     check("prepare_heads");
 }
 void attend(const float* qkv, const uint16_t* k, const uint16_t* v, HeadShape s, Position pos, int T, float* out, void* stream) {
     with_width(s.head_dim, [&](auto d) {
-        attend_k<d()><<<dim3((unsigned) s.heads, (unsigned) T), 256, 0, on(stream)>>>(qkv, (const __half*) k, (const __half*) v, s, pos, T, out);
+        attend_k<d()><<<dim3((unsigned) s.heads, (unsigned) T), 1024, 0, on(stream)>>>(qkv, (const __half*) k, (const __half*) v, s, pos, T, out);
     });
     check("attend");
 }
 void residual_norm(float* x, const float* y, const float* bias, const float* post, const float* w, float* out, int T, int cols,
                    float eps, void* stream) {
-    residual_norm_k<<<(unsigned) T, 128, 0, on(stream)>>>(x, y, bias, post, w, out, cols, eps);
+    residual_norm_k<<<(unsigned) T, std::min(1024, cols), 0, on(stream)>>>(x, y, bias, post, w, out, cols, eps);
     check("residual_norm");
 }
 void gelu_gate(const float* gu, float* h, int T, int width, void* stream) {

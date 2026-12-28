@@ -29,10 +29,12 @@ DeviceArray<T> device_array(size_t n) { return DeviceArray<T>((T*) device_zeros(
 struct Matrix {
     const void* data = nullptr;
     int rows = 0, cols = 0;
-    uint32_t type = 0;   ///< the GGUF type: F32, BF16 or I32
+    uint32_t type = 0;   ///< the GGUF type: F32, BF16 or Q8_0
 
     const float* f32() const;       ///< throws when the weight is not F32
     const uint16_t* bf16() const;   ///< throws when the weight is not BF16
+    /// Whether it is Q8_0: int8 with an FP16 scale for every 32 values of a row, on the card all codes, then all scales.
+    bool q8() const;
 };
 
 /// The tensors of a GGUF stored in a speech pack, copied to the current card in one block. The names in `on_host` stay
@@ -53,7 +55,10 @@ private:
     std::map<std::string, Matrix> tensors_;
 };
 
-/// y[t][r] = x[t] . w[r] for T rows of w.cols FP32 values.
-void product(const Matrix& w, const float* x, float* y, int T, void* stream);
+/// The device bytes `product` works in for a Q8_0 weight and T rows of `cols` values.
+size_t product_scratch_bytes(int cols, int T);
+/// y[t][r] = x[t] . w[r] for T rows of w.cols FP32 values. A Q8_0 weight takes at most 320
+/// rows and reads them rounded to int8 in blocks of 32, which `scratch` holds.
+void product(const Matrix& w, const float* x, float* y, int T, void* stream, void* scratch = nullptr);
 
 }  // namespace basalt::speech

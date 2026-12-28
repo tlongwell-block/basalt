@@ -72,7 +72,8 @@ void write_wav(const std::string& path, const std::vector<int16_t>& pcm) {
 /// Each part of the model alone, on the reference's inputs.
 void check_stages(const core::ModelFile& pack, const std::string& phrase) {
     const Weights w(pack.range("mouth/gguf"), {"text.table", "voice.codes"});
-    cudaStream_t s = nullptr;
+    cudaStream_t s = nullptr;   // the plain copies below wait for it
+    check_cuda(cudaStreamCreate(&s), "cannot make a stream");
     const Matrix &table = w.at("text.table"), &audio = w.at("talk.table"), &head = w.at("talk.head"), &text_out = w.at("text.out");
     PhraseTokenizer tokenize(pack);
     const std::string& prompt = w.file().get("speech.prompt")->s;
@@ -158,6 +159,7 @@ void check_stages(const core::ModelFile& pack, const std::string& phrase) {
         sound.insert(sound.end(), h.begin(), h.end());
     }
     compare("codec", sound, 1e-2);
+    (void) cudaStreamDestroy(s);
 }
 
 }  // namespace
