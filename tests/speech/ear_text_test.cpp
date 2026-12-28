@@ -1,6 +1,7 @@
 // tests/speech/ear_text_test.cpp - what stands around the speech-to-text network: the log-mel rows, the cutting of long
 // recordings, the prompt and the tokens as text. The expected figures come from the model's reference implementation.
 // CPU only.
+#include "../base64.hpp"
 #include "clip.hpp"
 #include "log_mel.hpp"
 #include "transcript.hpp"
@@ -126,6 +127,18 @@ void text() {
     }
 }
 
+void base64() {
+    for (const auto& [bytes, text] : {std::pair<std::string, std::string>{"", ""}, {"f", "Zg=="}, {"fo", "Zm8="}, {"foo", "Zm9v"},
+                                      {"foob", "Zm9vYg=="}, {std::string("\0\xff\xfe", 3), "AP/+"}}) {
+        std::string there, back;
+        to_base64(bytes.data(), bytes.size(), there);
+        check(there == text, "bytes become base64", there);
+        check(from_base64(text, back) && back == bytes, "and base64 bytes", back);
+    }
+    std::string out;
+    for (const char* text : {"Zg=", "Z", "====", "Z===", "Zg==Zg==", "Zm 9", "Zm9-"}) check(!from_base64(text, out), "what is not base64 is refused", text);
+}
+
 }  // namespace
 
 int main() {
@@ -133,5 +146,6 @@ int main() {
     rows();
     clips();
     text();
+    base64();
     return failures;
 }

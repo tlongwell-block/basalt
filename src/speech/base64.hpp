@@ -45,7 +45,7 @@ inline bool from_base64(std::string_view text, std::string& out) {
             out += (char) v;
         }
     }
-    out.resize(out.size() - pad);
+    out.erase(out.size() - pad);
     return true;
 }
 
