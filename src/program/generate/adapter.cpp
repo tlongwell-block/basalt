@@ -452,6 +452,14 @@ std::string memory_plan_json(basalt::program::CommonOptions& o, const basalt::mo
     ask.context = o.max_context;
     ask.host_available = basalt::platform::available_memory();
     ask.host_pinnable = basalt::platform::known_pinnable_memory();
+    uint64_t speech = 0;   // the start loads the speech models first, onto the main card
+    if (!o.speech.empty()) {
+        try {
+            speech = basalt::speech::Worker::card_bytes(o.speech);
+        } catch (const std::exception& e) {
+            return basalt::model::memory_null_json(e.what());
+        }
+    }
     for (const basalt::model::GpuCards::Card& c : o.gpus.cards) {
         basalt::model::CardRoom r;
         r.device = c.device;
@@ -465,6 +473,7 @@ std::string memory_plan_json(basalt::program::CommonOptions& o, const basalt::mo
         r.free = free_b;
         r.total = total_b;
         basalt::model::reclaim(r, basalt::program::reclaim_of(o.plan_reclaim, c.index));
+        if (ask.cards.empty()) r.free -= std::min<uint64_t>(r.free, speech);
         ask.cards.push_back(r);
     }
     if (!load_request(o, file, adapter, ask.req, err)) return basalt::model::memory_null_json(err);
