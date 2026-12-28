@@ -467,6 +467,16 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
             if not _serves(path, surface):
                 self._drain_body()
                 return self._json(404, {"error": {"message": "not found"}})
+            if path == "/v1/realtime":
+                if not self._authorized():
+                    return
+                origin = self.headers.get("Origin")
+                if origin and not self._split_page(origin) and not origin_allowed(
+                        origin, self.headers.get("Host"), shared.host_names,
+                        [*shared.trusted_origins, *shared.cors_origins]):
+                    return self._json(403, {"error": {"message": "forbidden origin"}})
+                from serve.realtime import upgrade
+                return upgrade(self, router)
             if path.startswith("/fonts/"):
                 name = path[len("/fonts/"):]
                 asset = web_files.load(web_files.WEB / "fonts" / name) if "/" not in name and "\\" not in name and name.endswith(".woff2") else None

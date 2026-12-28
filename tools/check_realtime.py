@@ -1,0 +1,162 @@
+"""Collect one matched wave from a running local server. See docs/realtime.md."""
+import argparse
+import base64
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
+import http.client
+import json
+from pathlib import Path
+import socket
+import math
+import threading
+from time import perf_counter
+import wave
+
+from wsproto import ConnectionType, WSConnection, events
+
+
+def voice(port, pcm, ready, stop):
+    """Keep reading audio while the text clients run. Record actual overlap."""
+    frames = []
+    ws = WSConnection(ConnectionType.CLIENT)
+    with socket.create_connection(("127.0.0.1", port), timeout=60) as sock:
+        def send(kind, **fields):
+            sock.sendall(ws.send(events.TextMessage(data=json.dumps(dict(type=kind, **fields)))))
+
+        sock.sendall(ws.send(events.Request(host=f"127.0.0.1:{port}", target="/v1/realtime")))
+        parts = []
+        while data := sock.recv(65536):
+            ws.receive_data(data)
+            for event in ws.events():
+                if isinstance(event, events.AcceptConnection):
+                    if pcm is None:
+                        sock.sendall(ws.send(events.CloseConnection(code=1000)))
+                        return []
+                    send("session.update", session={"turn_detection": None})
+                    for i in range(0, len(pcm), 32000):
+                        send("input_audio_buffer.append", audio=base64.b64encode(pcm[i:i+32000]).decode())
+                    started = perf_counter()
+                    send("input_audio_buffer.commit")
+                elif isinstance(event, events.TextMessage):
+                    parts.append(event.data)
+                    if not event.message_finished:
+                        continue
+                    row = json.loads("".join(parts))
+                    parts.clear()
+                    if row["type"] == "error":
+                        raise RuntimeError(row)
+                    if row["type"] == "response.output_audio.delta":
+                        frames.append((perf_counter(), len(base64.b64decode(row["delta"])) / 48000))
+                        ready.set()
+                    if row["type"] == "response.done" or stop.is_set():
+                        sock.sendall(ws.send(events.CloseConnection(code=1000)))
+                        return started, frames
+                elif isinstance(event, events.RejectConnection) and pcm is None and event.status_code == 404:
+                    return None
+                else:
+                    raise RuntimeError(f"unexpected WebSocket event {event!r}")
+    raise RuntimeError("voice connection lost")
+
+
+def text(port, index, barrier):
+    req = dict(messages=[{"role": "user", "content": f"Topic {index}: explain how a wind turbine works in detail."}],
+               stream=True, max_tokens=256, temperature=0, seed=1)
+    client = http.client.HTTPConnection("127.0.0.1", port, timeout=120)
+    times, chunks = [], []
+    usage = timings = None
+    try:
+        client.connect()
+        barrier.wait(timeout=30)
+        start = perf_counter()
+        client.request("POST", "/v1/chat/completions", json.dumps(req), {"Content-Type":"application/json"})
+        response = client.getresponse()
+        if response.status != 200:
+            raise RuntimeError(response.read())
+        for line in response:
+            if not line.startswith(b"data: "):
+                continue
+            if line.strip() == b"data: [DONE]":
+                break
+            row = json.loads(line[6:])
+            delta = row["choices"][0]["delta"]
+            content = delta.get("content") or delta.get("reasoning_content")
+            if content:
+                times.append(perf_counter())
+                chunks.append(content)
+            if row.get("usage"):
+                usage, timings = row["usage"], row.get("timings")
+        end = perf_counter()
+        if not times or not usage:
+            raise RuntimeError("no streamed text")
+        gaps = sorted(b-a for a, b in zip(times, times[1:]))
+        return dict(start=start, end=end, chunks_s=times, first_ms=1000*(times[0]-start),
+                    p95_chunk_gap_ms=1000*gaps[math.ceil(.95*len(gaps))-1] if gaps else None,
+                    total_tok_s=usage["completion_tokens"]/(end-start), usage=usage, timings=timings,
+                    sha256=hashlib.sha256("".join(chunks).encode()).hexdigest())
+    finally:
+        client.close()
+
+
+def measure(port, streams, mode, pcm):
+    ready, stop = threading.Event(), threading.Event()
+    barrier = threading.Barrier(streams)
+    with ThreadPoolExecutor(max_workers=streams+1) as pool:
+        if mode == "talking":
+            speech = pool.submit(voice, port, pcm, ready, stop)
+            speech.add_done_callback(lambda _: ready.set())
+            if not ready.wait(90) or speech.done():
+                stop.set()
+                raise RuntimeError("voice failed before overlap", speech.result())
+        elif (voice(port, None, ready, stop) is None) != (mode == "unloaded"):
+            raise RuntimeError("speech availability does not match mode")
+        try:
+            jobs = [pool.submit(text, port, i, barrier) for i in range(streams)]
+            replies = [job.result() for job in jobs]
+        finally:
+            stop.set()
+        start, end = min(r["start"] for r in replies), max(r["end"] for r in replies)
+        left, right = max(r["chunks_s"][0] for r in replies), min(r["chunks_s"][-1] for r in replies)
+        result = dict(replies=replies, common_decode_s=max(0, right-left),
+                      aggregate_tok_s=sum(r["usage"]["completion_tokens"] for r in replies)/(end-start))
+        if mode == "talking":
+            began, frames = speech.result()
+            lead = frames[0][0]
+            gaps = []
+            for at, duration in frames:
+                gaps.append(max(0, at-lead))
+                lead = max(at, lead)+duration
+            result.update(audio=frames, first_audio_ms=1000*(frames[0][0]-began),
+                          max_audio_gap_ms=1000*max(gaps), concurrent_frames=sum(left <= t <= right for t, _ in frames))
+        return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--port", type=int, required=True)
+    parser.add_argument("--mode", choices=("unloaded", "idle", "talking"), required=True)
+    parser.add_argument("--streams", type=int, choices=(1, 4), required=True)
+    parser.add_argument("--revision", required=True)
+    parser.add_argument("--power-w", type=float, required=True)
+    parser.add_argument("--placement", required=True)
+    parser.add_argument("--wav", type=Path)
+    args = parser.parse_args()
+    pcm = None
+    if args.mode == "talking":
+        if not args.wav:
+            parser.error("talking needs --wav")
+        with wave.open(str(args.wav)) as src:
+            if (src.getnchannels(), src.getsampwidth(), src.getframerate()) != (1, 2, 16000):
+                parser.error("expected mono PCM16 at 16 kHz")
+            pcm = src.readframes(src.getnframes())
+            if not 0 < len(pcm) <= 960000:
+                parser.error("expected up to thirty seconds of audio")
+    result = measure(args.port, args.streams, args.mode, pcm)
+    meta = vars(args)
+    meta.pop("wav")
+    print(json.dumps(dict(**meta, fixture=hashlib.sha256(pcm).hexdigest() if pcm else None, **result)))
+    if not result["common_decode_s"] or result.get("concurrent_frames", 1) == 0:
+        raise SystemExit("insufficient overlap, discard this wave")
+
+
+if __name__ == "__main__":
+    main()
