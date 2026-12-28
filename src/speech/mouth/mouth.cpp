@@ -118,7 +118,7 @@ struct Mouth::State {
 };
 
 Mouth::State::State(const core::ModelFile& pack, uint64_t seed_)
-    : w(pack.range("mouth/gguf"), {"text.table", "voice.codes"}),
+    : w(pack.range("mouth/gguf"), {"text.table"}),
       text(w, "text", {.rows = kTextRows, .cells = kTextRows, .eps = 1e-6f, .gelu = true}),
       talk(w, "talk", {.rows = kTextRows + 1, .cells = kContext, .window = kContext}),
       depth(w, "depth", {.rows = 2, .cells = kCodebooks, .window = kCodebooks}),
@@ -154,13 +154,19 @@ Mouth::State::State(const core::ModelFile& pack, uint64_t seed_)
 
     // the voice: the reference's words, then its sound, which ends as a phrase does
     feed_text(tokens(meta("speech.voice.prompt").s, meta("speech.voice.text").s), false);
-    const Matrix& voice = w.at("voice.codes");   // [frames][codebooks]
-    if (voice.cols != kCodebooks || voice.rows < 1) throw_runtime("speech: the voice has %d codebooks", voice.cols);
-    for (int f = 0; f <= voice.rows; ++f) {
-        if (f < voice.rows)
-            check_cuda(cudaMemcpy(codes.get(), (const int*) voice.data + (size_t) f * kCodebooks, kCodebooks * sizeof(int),
-                                  cudaMemcpyHostToDevice), "cannot copy the voice");
-        sum_rows(audio_table.bf16(), f < voice.rows ? codes.get() : zeros.get(), kCodebooks, audio_codes, width, rows.get(), stream.s);
+    const std::vector<MetaValue>& voice = meta("speech.voice.codes").items;   // [frames][codebooks]
+    const size_t frames = voice.size() / kCodebooks;
+    if (frames == 0 || voice.size() % kCodebooks != 0) throw_runtime("speech: a voice of %zu codes", voice.size());
+    for (size_t f = 0; f <= frames; ++f) {
+        if (f < frames) {
+            int row[kCodebooks];
+            for (int g = 0; g < kCodebooks; ++g) {
+                row[g] = (int) voice[f * kCodebooks + g].num();
+                if (row[g] < 0 || row[g] >= Codec::kCodes) throw_runtime("speech: the voice has a code %d", row[g]);
+            }
+            check_cuda(cudaMemcpy(codes.get(), row, sizeof row, cudaMemcpyHostToDevice), "cannot copy the voice");
+        }
+        sum_rows(audio_table.bf16(), f < frames ? codes.get() : zeros.get(), kCodebooks, audio_codes, width, rows.get(), stream.s);
         feed(1);
         stream.wait();
     }
