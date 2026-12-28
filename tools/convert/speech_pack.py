@@ -38,18 +38,28 @@ def main() -> int:
     ap.add_argument("--transcribe", required=True, metavar="DIR", help="the speech-to-text checkpoint")
     ap.add_argument("--vad", required=True, metavar="FILE", help="the speech detector: silero_vad_16k.safetensors")
     ap.add_argument("--out", required=True, metavar="PACK.basalt")
+    ap.add_argument("--force", action="store_true", help="overwrite --out")
     a = ap.parse_args()
+    target = pathlib.Path(a.out)
+    if target.exists() and not a.force:
+        print(f"speech_pack: {target} exists (use --force to overwrite)", file=sys.stderr)
+        return 1
     try:
-        gguf, kv = speech_mouth.build(a.breeze, a.voice)
-        out = ModelWriter(a.out, exclusive=True)
-        add_model(out, "mouth", gguf, kv)
-        add_model(out, "ear", *speech_ear.build(a.transcribe))
-        out.add_chunks("vad/gguf", speech_vad.build(a.vad).chunks())
-        out.close()
+        partial, out = S.stage_pack(target)
+        try:
+            add_model(out, "mouth", *speech_mouth.build(a.breeze, a.voice))
+            add_model(out, "ear", *speech_ear.build(a.transcribe))
+            out.add_chunks("vad/gguf", speech_vad.build(a.vad).chunks())
+            out.close()
+        except BaseException:
+            out.f.close()
+            partial.unlink(missing_ok=True)
+            raise
     except (S.ConvertError, OSError) as e:
         print(f"speech_pack: {e}", file=sys.stderr)
         return 1
-    print(f"{a.out}: {pathlib.Path(a.out).stat().st_size / 2**30:.2f} GiB")
+    S.publish_pack(partial, target, a.force)
+    print(f"{target}: {target.stat().st_size / 2**30:.2f} GiB")
     return 0
 
 

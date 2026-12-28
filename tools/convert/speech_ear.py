@@ -26,6 +26,7 @@ from checkpoint_gemma4_metadata import _byte_spelling  # noqa: E402
 from gguf_writer import GGUFWriter  # noqa: E402
 
 CONTROL, NORMAL, BYTE = 3, 1, 6     # GGUF's token types
+LEFT_OUT = ("fp8_scales.safetensors",)   # for runtimes that make the weights FP8
 HEAD, HEAD_PADDED = 96, 128
 SUBSAMPLED_BANDS = 16
 
@@ -75,6 +76,10 @@ def _check(config: dict) -> None:
                 raise S.ConvertError(f"config.json: {part}.{key} is {config[part].get(key)}, the engine runs {value}")
         if config[part]["rope_parameters"] != {"rope_type": "default", "rope_theta": 10000.0}:
             raise S.ConvertError(f"config.json: {part}.rope_parameters are not the plain ones with base 10000")
+
+
+def checkpoint(directory: str) -> Checkpoint:
+    return Checkpoint(directory, single=True, skip=LEFT_OUT)
 
 
 def weights(ck: Checkpoint) -> GGUFWriter:
@@ -183,11 +188,11 @@ def tokenizer(directory: pathlib.Path) -> dict:
 
 def build(directory: str) -> tuple[GGUFWriter, dict]:
     """The model's GGUF and its tokenizer's GGUF metadata."""
-    ck = Checkpoint(directory, single=True)
+    ck = checkpoint(directory)
     return weights(ck), tokenizer(ck.dir)
 
 
 if __name__ == "__main__":
     if len(sys.argv) != 3:
         sys.exit(__doc__)
-    weights(Checkpoint(sys.argv[1], single=True)).write(sys.argv[2])
+    weights(checkpoint(sys.argv[1])).write(sys.argv[2])
