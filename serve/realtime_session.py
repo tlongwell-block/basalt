@@ -15,6 +15,22 @@ MAX_PCM = 30 * 16000 * 2
 END = re.compile(r"""[.!?]+["'”’)]*(?=\s)""")
 
 
+def phrase_end(text):
+    # The mouth uses byte fallback before BPE merges. Reserve 64 of its
+    # 256 rows for the pack's speaker and style prefix.
+    raw = text.encode()
+    prefix = raw[:192].decode("utf-8", errors="ignore")
+    match = END.search(text)
+    if match and match.end() <= len(prefix):
+        return match.end()
+    if len(raw) <= 192:
+        return 0
+    comma = max(prefix.rfind(","), prefix.rfind("，"))
+    if comma >= 0:
+        return comma + 1
+    return max((i for i, ch in enumerate(prefix) if ch.isspace() and i > 0), default=len(prefix))
+
+
 class Conversation:
     def __init__(self, speech, mic, generate, emit):
         self.speech, self.mic = speech, mic
@@ -95,7 +111,7 @@ class Conversation:
                 if self.responding:
                     self.interrupt()
                 self.playback = [(end, text) for end, text in self.playback if end <= ms * 24]
-                self.message["content"] = " ".join(text for _, text in self.playback)
+                self.message["content"] = "".join(text for _, text in self.playback).strip()
                 self.send("conversation.item.truncated", item_id=self.item, audio_end_ms=ms)
             elif kind == "conversation.item.create":
                 item = event["item"]
@@ -215,11 +231,13 @@ class Conversation:
                                 name=ev.call.name, arguments=json.dumps(ev.call.arguments))))
                             continue
                         text += ev.text
-                        while match := END.search(text):
-                            phrase, text = text[:match.end()].strip(), text[match.end():]
+                        while end := phrase_end(text):
+                            phrase, text = text[:end], text[end:]
+                            if not phrase.strip():
+                                continue
                             futures.append(mouth.submit(self.say, phrase, cancel))
                 if text.strip():
-                    futures.append(mouth.submit(self.say, text.strip(), cancel))
+                    futures.append(mouth.submit(self.say, text, cancel))
                 for future in futures:
                     future.result()
             with self.lock:
@@ -245,7 +263,7 @@ class Conversation:
         if cancel.is_set():
             return
         samples = 0
-        with closing(self.speech.request("SAY", phrase.encode(), cancel)) as audio:
+        with closing(self.speech.request("SAY", phrase.strip().encode(), cancel)) as audio:
             for chunk in audio:
                 samples += len(base64.b64decode(chunk, validate=True)) // 2
                 with self.lock:
@@ -256,6 +274,6 @@ class Conversation:
             if not cancel.is_set() and samples:
                 end = samples + (self.playback[-1][0] if self.playback else 0)
                 self.playback.append((end, phrase))
-                self.message["content"] = " ".join(text for _, text in self.playback)
+                self.message["content"] = "".join(text for _, text in self.playback).strip()
                 self.send("response.output_audio_transcript.delta", item_id=self.item, delta=phrase,
                           audio_end_ms=(end + 23) // 24)

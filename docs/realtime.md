@@ -44,6 +44,11 @@ Unavailable speech gets 404. Send JSON text messages up to 256 KiB.
    `output`. Send `response.create` once after all results to resume.
    New speech abandons unresolved calls. Invalid events return `error`.
 
+Long sentences split at a comma, then whitespace, then a Unicode character
+boundary. Each phrase uses at most 192 UTF-8 bytes before token merging.
+Use a pack whose speaker and style prefix fits the remaining 64 tokens.
+Transcript deltas concatenate directly, including spaces between phrases.
+
 ## Checking coexistence
 
 Use `tools/check_realtime.py --help` from the test environment against a
