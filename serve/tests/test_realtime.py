@@ -133,6 +133,15 @@ class TestRealtime(Base):
         c.until("response.done")
         self.assertNotIn("Too slow", self.prompt())
 
+    def test_whole_turn_in_one_event(self):
+        c = self.connect("Heard.")
+        c.send("session.update", session={"audio": {"input": {"turn_detection": None}}})
+        c.audio(bytes(30 * 48000))
+        c.send("input_audio_buffer.commit")
+        c.send("response.create")
+        c.until("response.done")
+        self.assertEqual(self.pipe.heard, [(MAX_PCM, [])])
+
     def test_long_phrases(self):
         first = "word " * 17 + "pause,"
         reply = first + " continuing" * 18 + " " + "界" * 70 + "."

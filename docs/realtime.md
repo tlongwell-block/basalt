@@ -62,7 +62,8 @@ cached experts. Use the original model for text alone.
 
 Upgrade `GET /v1/realtime` over HTTP/1.1. Use the same authorization header
 as chat. Browser origins must be allowed. A second connection gets 409.
-Unavailable speech gets 404. Send JSON text messages up to 256 KiB.
+Unavailable speech gets 404. Send JSON text messages up to 2 MiB, enough
+for 30 seconds of audio in one event.
 The server closes a connection that sends nothing for 60 seconds, and its
 conversation ends. With manual input, send any event or a ping before then.
 

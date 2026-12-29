@@ -12,6 +12,8 @@ from wsproto.utilities import ProtocolError
 from serve.api.grammar import REQUEST_KEY
 from serve.realtime_session import Conversation
 
+MAX_EVENT = 2 * 1024 * 1024      # the longest turn, 30 seconds of audio, fits as base64
+
 
 def chat(router, svc, session, history, tools, cancel):
     """Use normal admission, chat rendering, grammar, slot affinity and parsed events."""
@@ -99,7 +101,7 @@ def exchange(handler, ws, speech, generate, first):
                     return
                 if isinstance(event, events.TextMessage):
                     text.extend(event.data.encode())
-                    if len(text) > 256 * 1024:
+                    if len(text) > MAX_EVENT:
                         send(events.CloseConnection(code=1009))
                         return
                     if event.message_finished:
