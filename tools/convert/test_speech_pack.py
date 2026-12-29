@@ -59,6 +59,10 @@ class Tensors(dict):
         self.metadata = file.metadata
         for t in file.tensors:
             at, n = file.data_start + t.offset, int(np.prod(t.shape))
+            if t.type_name == "Q8_0":
+                b = np.frombuffer(raw, np.dtype([("d", "<f2"), ("q", "i1", 32)]), n // 32, at)
+                self[t.name] = (b["d"][:, None].astype("<f4") * b["q"]).reshape(t.shape[::-1])
+                continue
             x = np.frombuffer(raw, "<u2" if t.type_name == "BF16" else "<f4", n, at)
             x = (x.astype("<u4") << 16).view("<f4") if t.type_name == "BF16" else x
             self[t.name] = x.reshape(t.shape[::-1])
@@ -81,7 +85,8 @@ def write_tokenizer(directory: Path, special: list[str]) -> int:
 class Breeze:
     """A text-to-speech checkpoint with its codec and a voice."""
 
-    TEXT, TALK, DEPTH, HEAD = 8, 6, 4, 4      # the widths of the three transformers, and of a head
+    TEXT, TALK, DEPTH, HEAD = 8, 256, 256, 4   # the widths of the three transformers, and of a head
+    INNER = 256                               # what a layer's two matrices back to its width read
     CODES = speech_mouth.CODES
     STRIDES = (2, 2, 4, 3, 2, 2)              # the codec's upsamplers: two of one stride's width, four of two
 
@@ -107,7 +112,7 @@ class Breeze:
                 for name in ("self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "mlp.gate_proj", "mlp.up_proj"):
                     self.w.add("BF16", f"{at}.layers.{i}.{name}.weight", 2 * self.HEAD, width)
                 for name in ("self_attn.o_proj", "mlp.down_proj"):
-                    self.w.add("BF16", f"{at}.layers.{i}.{name}.weight", width, 2 * self.HEAD)
+                    self.w.add("BF16", f"{at}.layers.{i}.{name}.weight", width, self.INNER)
                 for name in norms:
                     self.w.add("BF16", f"{at}.layers.{i}.{name}.weight", self.HEAD if name.endswith("q_norm") or name.endswith("k_norm") else width)
             self.w.add("BF16", at + ".norm.weight", width)
@@ -273,6 +278,12 @@ class Case(unittest.TestCase):
     def close(self, got, want):
         np.testing.assert_allclose(got, want, rtol=2e-5, atol=2e-5)
 
+    def rounded(self, got, want):
+        """`got` is `want` with every 32 values of a row on their own grid of 127 steps to the largest."""
+        got, want = got.reshape(-1, 32), want.reshape(-1, 32)
+        step = np.abs(want).max(1, keepdims=True) / 127
+        self.assertTrue((np.abs(got - want) <= 0.57 * step).all() and (got != want).any())
+
 
 # ------------------------------------------------------------------------------------------------------------------- tests
 
@@ -287,12 +298,20 @@ class MouthTest(Case):
     def test_transformers(self):
         t, w = self.build(), self.src.w
         for out, at in (("text.1", "text_encoder.layers.1."), ("talk.0", "backbone_model.layers.0."), ("depth.0", "depth_decoder.model.layers.0.")):
-            np.testing.assert_array_equal(t[out + ".qkv"], np.concatenate([w[f"{at}self_attn.{p}_proj.weight"] for p in "qkv"]))
-            np.testing.assert_array_equal(t[out + ".gu"], np.concatenate([w[f"{at}mlp.{p}_proj.weight"] for p in ("gate", "up")]))
+            same = np.testing.assert_array_equal if out == "text.1" else self.rounded
+            same(t[out + ".qkv"], np.concatenate([w[f"{at}self_attn.{p}_proj.weight"] for p in "qkv"]))
+            same(t[out + ".o"], w[at + "self_attn.o_proj.weight"])
+            same(t[out + ".gu"], np.concatenate([w[f"{at}mlp.{p}_proj.weight"] for p in ("gate", "up")]))
+            same(t[out + ".down"], w[at + "mlp.down_proj.weight"])
         # the text encoder's norms are stored less one, the others' as they are
         self.close(t["text.0.norm1"], 1 + w["text_encoder.layers.0.pre_self_attn_layernorm.weight"])
         self.close(t["text.norm"], 1 + w["text_encoder.norm.weight"])
         self.close(t["talk.norm"], w["backbone_model.norm.weight"])
+
+    def test_a_width_the_int8_products_do_not_take_is_refused(self):
+        self.src.w.add("BF16", "backbone_model.layers.0.mlp.down_proj.weight", Breeze.TALK, 96)
+        with self.assertRaisesRegex(S.ConvertError, "talk.0.down: rows of 96"):
+            self.build()
 
     def test_heads(self):
         t, w = self.build(), self.src.w

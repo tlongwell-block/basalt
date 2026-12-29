@@ -1,6 +1,7 @@
 """The text-to-speech model of a speech pack: a Breeze checkpoint as the tensors src/speech/mouth reads.
 
-Matrices keep the checkpoint's BF16 or F32 values. What the engine would redo at every frame is done once here: a
+Matrices keep the checkpoint's BF16 or F32 values, except the layers of the two transformers that run at every frame,
+which are rounded to Q8_0. What the engine would redo at every frame is done once here: a
 layer's queries, keys and values are one matrix, its gate and up projections another; the codec's codebooks are
 multiplied through their projections, its layer scales into the matrices before them; a convolution's weight is laid out
 [outputs][taps][inputs], oldest tap first, so that it is a matrix over its last inputs side by side.
@@ -87,6 +88,8 @@ class Mouth:
         self.w.add_raw(name, [bits.shape[1], bits.shape[0]], "BF16", np.ascontiguousarray(bits, "<u2").tobytes())
 
     def q8(self, name: str, bits: np.ndarray) -> None:
+        if bits.shape[1] % 256:
+            raise S.ConvertError(f"{name}: rows of {bits.shape[1]} values; the engine's int8 products take multiples of 256")
         self.w.add_raw(name, [bits.shape[1], bits.shape[0]], "Q8_0", q8_0(_bf16_to_f32(np.ascontiguousarray(bits))))
 
     def f32(self, name: str, values: np.ndarray) -> None:
