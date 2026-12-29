@@ -16,12 +16,12 @@ void subsample_mel(const float* mel, int frames, const float* conv, const float*
 /// out [(times + 1) / 2][bands / 2][kChannels].
 void subsample_depth(const float* x, int times, int bands, const float* in_bias, const float* depth, const float* depth_bias, float* out,
                      void* stream);
-/// x = silu(x + bias) in place.
-void bias_silu(float* x, const float* bias, int T, int cols, void* stream);
+/// x [T][kChannels] = silu(x + bias) in place.
+void bias_silu(float* x, const float* bias, int T, void* stream);
 /// h[t][c] = silu(g) * u, where g and u are the halves of gu[t] [2 width] plus those of `bias` (null: none).
 void silu_gate(const float* gu, const float* bias, float* h, int T, int width, void* stream);
-/// The middle of the encoder's convolution: g + g_bias [T][2 width] gated to a * sigmoid(b), a depthwise convolution over
-/// kReach rows around each with `taps` [width][kReach] and a zero border, then SiLU of it plus `bias`. out [T][width].
-void gated_reach(const float* g, const float* g_bias, const float* taps, const float* bias, float* out, int T, int width, void* stream);
+/// The middle of the encoder's convolution: g + g_bias [T][2 kWidth] gated to a * sigmoid(b), a depthwise convolution over
+/// kReach rows around each with `taps` [kWidth][kReach] and a zero border, then SiLU of it plus `bias`. out [T][kWidth].
+void gated_reach(const float* g, const float* g_bias, const float* taps, const float* bias, float* out, int T, void* stream);
 
 }  // namespace basalt::speech

@@ -112,7 +112,7 @@ void Network::encode_mel(const float* mel, int frames, void* stream) {
     product(matrix("sub.0.point", kChannels, kChannels), a, b, times * (kBands / 4), stream);
     subsample_depth(b, times, kBands / 4, shift("sub.0.point.bias"), taps("sub.1.depth"), shift("sub.1.depth.bias"), a, stream);
     product(matrix("sub.1.point", kChannels, kChannels), a, b, rows_ * (kBands / 8), stream);
-    bias_silu(b, shift("sub.1.point.bias"), rows_ * (kBands / 8), kChannels, stream);
+    bias_silu(b, shift("sub.1.point.bias"), rows_ * (kBands / 8), stream);
     product(matrix("sub.flat", kWidth, kFlat), b, x_.get(), rows_, stream);
     bias_residual(x_.get(), nullptr, vector("sub.flat.bias", kWidth), rows_, kWidth, stream);
     kernels::rms_norm_rows(x_.get(), encoder_.front().ff1.norm, y_.get(), rows_, kWidth, kNormEps, stream);
@@ -126,7 +126,7 @@ void Network::encode_layers(int first, int end, void* stream) {
         feed_forward(l.ff1, l.att.norm, rows_, stream);
         self_attention(l.att, clip_, rope, shape, 0, l.norm, rows_, stream);
         product(*l.expand.w, y_.get(), wide_.get(), rows_, stream);
-        gated_reach(wide_.get(), l.expand.bias, l.taps, l.taps_bias, narrow_.get(), rows_, kWidth, stream);
+        gated_reach(wide_.get(), l.expand.bias, l.taps, l.taps_bias, narrow_.get(), rows_, stream);
         add(l.project, narrow_.get(), l.ff2.norm, rows_, stream);
         feed_forward(l.ff2, i + 1 < kLayers ? encoder_[i + 1].ff1.norm : vector("enc.norm", kWidth), rows_, stream);
     }

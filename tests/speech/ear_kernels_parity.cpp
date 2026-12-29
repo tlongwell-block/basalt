@@ -67,13 +67,13 @@ void rows_alone(int T, bool timed) {
     const Rows x = random_rows((size_t) T * kChannels, 2.f), x_bias = random_rows(kChannels, 0.5f);
     auto dx = up(x);
     const auto dxb = up(x_bias);
-    bias_silu(dx.get(), dxb.get(), T, kChannels, nullptr);
+    bias_silu(dx.get(), dxb.get(), T, nullptr);
     const Rows silued = down(dx.get(), x.size());
     compare("bias_silu", T, silued, activated(x, x_bias));
     auto one = up(Rows(x.end() - kChannels, x.end()));
-    bias_silu(one.get(), dxb.get(), 1, kChannels, nullptr);
+    bias_silu(one.get(), dxb.get(), 1, nullptr);
     same_alone("bias_silu", T, down(one.get(), kChannels), silued);
-    if (timed) time("bias_silu", T, 2 * x.size() * sizeof(float), [&] { bias_silu(dx.get(), dxb.get(), T, kChannels, nullptr); });
+    if (timed) time("bias_silu", T, 2 * x.size() * sizeof(float), [&] { bias_silu(dx.get(), dxb.get(), T, nullptr); });
 
     for (const int width : {kFfn, kTextFfn})
         for (const bool with_bias : {true, false}) {
@@ -108,7 +108,7 @@ void reach(int T, bool timed) {
             want[(size_t) t * kWidth + c] = (float) silu(sum);
         }
     const auto dg = up(g), dgb = up(g_bias), dt = up(taps), db = up(bias), out = device_array<float>(want.size());
-    const auto launch = [&] { gated_reach(dg.get(), dgb.get(), dt.get(), db.get(), out.get(), T, kWidth, nullptr); };
+    const auto launch = [&] { gated_reach(dg.get(), dgb.get(), dt.get(), db.get(), out.get(), T, nullptr); };
     launch();
     compare("gated_reach", T, down(out.get(), want.size()), want);
     if (timed) time("gated_reach", T, (g.size() + want.size()) * sizeof(float), launch);
