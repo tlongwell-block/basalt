@@ -309,3 +309,23 @@ def test_failed_phrase_stops_the_rest_of_the_reply():
         voice.task.result(timeout=2)
         assert events[-1]["status"] == "failed"
         assert pipe.said == ["One."]
+
+
+def test_cancel_before_first_frame_resets_previous_phrase():
+    pipe = Pipe()
+    speech = pipe.run.speech
+    cancel = threading.Event()
+    list(speech.say("First.", cancel))
+    commands = []
+
+    def write(line):
+        commands.append(line.split()[:2])
+        cancel.set()
+
+    pipe.write = write
+    try:
+        list(speech.say("Second.", cancel))
+    except InterruptedError:
+        pass
+    speech.reset_voice()
+    assert commands == [["SAY", "2"], ["HUSH", "2"], ["HUSH", "1"]]

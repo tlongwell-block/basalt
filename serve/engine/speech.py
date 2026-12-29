@@ -108,9 +108,10 @@ class Speech:
 
     def say(self, text, cancel):
         with self.request("SAY", text.encode(), cancel) as key:
-            self.last_phrase = key
             for seq in count():
                 kind, payload = self.receive(key, cancel)
+                # Until the first reply the engine may still hold the previous phrase.
+                self.last_phrase = key
                 if kind == "SAID":
                     return
                 index, _, audio = payload.partition(" ")
