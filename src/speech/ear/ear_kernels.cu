@@ -9,7 +9,7 @@
 namespace basalt::speech {
 namespace {
 
-using ear::kBands, ear::kChannels, ear::kReach;
+using ear::kBands, ear::kChannels, ear::kReach, ear::kWidth;
 
 void check(const char* what) {
     const cudaError_t e = cudaGetLastError();
@@ -59,9 +59,9 @@ __global__ void subsample_depth_k(const float* x, int times, int bands, const fl
     out[((size_t) t * (bands / 2) + b) * kChannels + c] = depth_bias[c] + convolve(depth + c * 9, t, b, times, bands, read);
 }
 
-__global__ void bias_silu_k(float* x, const float* bias, int64_t n, int cols) {
+__global__ void bias_silu_k(float* x, const float* bias, int64_t n) {
     const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < n) x[i] = silu(x[i] + bias[i % cols]);
+    if (i < n) x[i] = silu(x[i] + bias[i % kChannels]);
 }
 
 __global__ void silu_gate_k(const float* gu, const float* bias, float* h, int64_t n, int width) {
@@ -71,44 +71,20 @@ __global__ void silu_gate_k(const float* gu, const float* bias, float* h, int64_
     h[i] = silu(gu[g] + (bias ? bias[c] : 0.f)) * (gu[g + width] + (bias ? bias[width + c] : 0.f));
 }
 
-__global__ void gated_reach_k(const float* g, const float* g_bias, const float* taps, const float* bias, float* out, int T, int width) {
+__global__ void gated_reach_k(const float* g, const float* g_bias, const float* taps, const float* bias, float* out, int T) {
     const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= (int64_t) T * width) return;
-    const int t = (int) (i / width), c = (int) (i % width);
-    const float a_bias = g_bias[c], b_bias = g_bias[width + c];
+    if (i >= (int64_t) T * kWidth) return;
+    const int t = (int) (i / kWidth), c = (int) (i % kWidth);
+    const float a_bias = g_bias[c], b_bias = g_bias[kWidth + c];
     float sum = bias[c];
 #pragma unroll
     for (int k = 0; k < kReach; ++k) {
         const int s = t + k - kReach / 2;
         if (s < 0 || s >= T) continue;
-        const float* row = g + (size_t) s * 2 * width + c;
-        sum += taps[c * kReach + k] * (row[0] + a_bias) / (1.f + expf(-(row[width] + b_bias)));
+        const float* row = g + (size_t) s * 2 * kWidth + c;
+        sum += taps[c * kReach + k] * (row[0] + a_bias) / (1.f + expf(-(row[kWidth] + b_bias)));
     }
     out[i] = silu(sum);
-}
-
-// one block: each thread's best of its share, then each warp's, then the block's
-__global__ void __launch_bounds__(256) best_token_k(const float* logits, int n, int* token) {
-    __shared__ float top[8];
-    __shared__ int where[8];
-    float best = -INFINITY;
-    int at = n;
-    const auto take = [&](float v, int c) {
-        if (v > best || (v == best && c < at)) { best = v; at = c; }
-    };
-    for (int c = threadIdx.x; c < n; c += 256) take(logits[c], c);
-#pragma unroll
-    for (int o = 16; o; o >>= 1) {
-        const float v = __shfl_xor_sync(0xffffffffu, best, o);
-        const int c = __shfl_xor_sync(0xffffffffu, at, o);
-        take(v, c);
-    }
-    if ((threadIdx.x & 31) == 0) { top[threadIdx.x >> 5] = best; where[threadIdx.x >> 5] = at; }
-    __syncthreads();
-    if (threadIdx.x) return;
-#pragma unroll
-    for (int w = 1; w < 8; ++w) take(top[w], where[w]);
-    *token = at;
 }
 
 }  // namespace
@@ -123,9 +99,9 @@ void subsample_depth(const float* x, int times, int bands, const float* in_bias,
     subsample_depth_k<<<dim3((unsigned) bands / 2, (unsigned) (times + 1) / 2), kChannels, 0, on(stream)>>>(x, times, bands, in_bias, depth, depth_bias, out);
     check("subsample_depth");
 }
-void bias_silu(float* x, const float* bias, int T, int cols, void* stream) {
-    const int64_t n = (int64_t) T * cols;
-    bias_silu_k<<<blocks(n), 256, 0, on(stream)>>>(x, bias, n, cols);
+void bias_silu(float* x, const float* bias, int T, void* stream) {
+    const int64_t n = (int64_t) T * kChannels;
+    bias_silu_k<<<blocks(n), 256, 0, on(stream)>>>(x, bias, n);
     check("bias_silu");
 }
 void silu_gate(const float* gu, const float* bias, float* h, int T, int width, void* stream) {
@@ -133,13 +109,9 @@ void silu_gate(const float* gu, const float* bias, float* h, int T, int width, v
     silu_gate_k<<<blocks(n), 256, 0, on(stream)>>>(gu, bias, h, n, width);
     check("silu_gate");
 }
-void gated_reach(const float* g, const float* g_bias, const float* taps, const float* bias, float* out, int T, int width, void* stream) {
-    gated_reach_k<<<blocks((int64_t) T * width), 256, 0, on(stream)>>>(g, g_bias, taps, bias, out, T, width);
+void gated_reach(const float* g, const float* g_bias, const float* taps, const float* bias, float* out, int T, void* stream) {
+    gated_reach_k<<<blocks((int64_t) T * kWidth), 256, 0, on(stream)>>>(g, g_bias, taps, bias, out, T);
     check("gated_reach");
-}
-void best_token(const float* logits, int n, int* token, void* stream) {
-    best_token_k<<<1, 256, 0, on(stream)>>>(logits, n, token);
-    check("best_token");
 }
 
 }  // namespace basalt::speech

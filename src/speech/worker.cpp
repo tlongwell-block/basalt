@@ -167,7 +167,6 @@ void Worker::State::hush(const std::string& id) {
     }
     const auto named = [&](const Task& task) { return task.id == id; };
     if (const auto task = std::find_if(hears.begin(), hears.end(), named); task != hears.end()) {
-        if (task->begun) ear.reset();
         hears.erase(task);
         reply("HEARD", id, "\"\"");
     } else if (std::erase_if(says, named)) reply("SAID", id);
@@ -175,7 +174,7 @@ void Worker::State::hush(const std::string& id) {
 
 void Worker::State::hear() {
     Task& task = hears.front();
-    if (!std::exchange(task.begun, true)) ear.begin(pcm_of(task.payload), {}, task.partial);
+    if (!std::exchange(task.begun, true)) ear.begin(pcm_of(task.payload), task.partial);
     if (ear.next()) return;
     reply("HEARD", task.id, program::json_quote(ear.text()));
     hears.pop_front();

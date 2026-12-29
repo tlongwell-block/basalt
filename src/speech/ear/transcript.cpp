@@ -1,7 +1,7 @@
 // src/speech/ear/transcript.cpp - see transcript.hpp.
 #include "transcript.hpp"
 
-#include <algorithm>
+#include "basalt/throw.hpp"
 
 namespace basalt::speech {
 
@@ -41,27 +41,26 @@ uint32_t last_character(std::string_view s) {
 
 }  // namespace
 
-bool load_transcript_vocabulary(program::Tokenizer& tokenizer, std::string_view vocab_json, std::string_view types_json, std::string& err) {
+program::Tokenizer transcript_tokenizer(std::string_view vocab_json, std::string_view types_json) {
+    program::Tokenizer tokenizer;
+    std::string err;
     tokenizer.set_sentencepiece(true);
     tokenizer.set_pretokenize([](const char*, size_t size, std::vector<size_t>& ends) { ends.assign(1, size); });
-    return tokenizer.load(vocab_json, {}, types_json, err);
+    if (!tokenizer.load(vocab_json, {}, types_json, err)) throw_runtime("speech: %s", err.c_str());
+    return tokenizer;
 }
 
-bool transcript_prompt(program::Tokenizer& tokenizer, std::string_view language, std::vector<int32_t>& out, std::string& err) {
-    const std::string marks[] = {"<|startofcontext|>", "<|startoftranscript|>", "<|pnc|>", "<|verbatim|>",
-                                 "<|" + std::string(language) + "|>"};
+std::vector<int32_t> transcript_prompt(program::Tokenizer& tokenizer) {
+    std::vector<int32_t> prompt;
     // the word-start mark on its own opens the sequence
-    if (!tokenizer.encode(" ", false, {}, {}, out, err)) return false;
-    for (const std::string& mark : marks) {
+    for (const char* mark : {" ", "<|startofcontext|>", "<|startoftranscript|>", "<|pnc|>", "<|verbatim|>", "<|unklang|>"}) {
         std::vector<int32_t> id;
-        if (!tokenizer.encode(mark, true, {}, {}, id, err)) return false;
-        if (id.size() != 1 || !tokenizer.is_special(id[0])) {
-            err = "the speech-to-text vocabulary has no " + mark;
-            return false;
-        }
-        out.push_back(id[0]);
+        std::string err;
+        if (!tokenizer.encode(mark, true, {}, {}, id, err) || id.size() != 1)
+            throw_runtime("speech: the speech-to-text vocabulary has no token \"%s\"", mark);
+        prompt.push_back(id[0]);
     }
-    return true;
+    return prompt;
 }
 
 std::string transcript_text(const program::Tokenizer& tokenizer, const std::vector<int32_t>& tokens) {

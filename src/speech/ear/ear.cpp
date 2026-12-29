@@ -20,123 +20,108 @@ namespace basalt::speech {
 namespace {
 
 constexpr int kFrames = (int) (kLongestClip / LogMel::kHop);
-constexpr int kPositions = ear::Network::kPrompt + token_limit(kLongestClip);
 constexpr int kSlice = 6;   // the encoder layers of a slice
+
+program::Tokenizer load_tokenizer(const core::ModelFile& pack) {
+    const auto read = [&](const char* section) {
+        std::vector<uint8_t> bytes;
+        std::string err;
+        if (!pack.read(section, bytes, err)) throw_runtime("speech: %s", err.c_str());
+        return std::string(bytes.begin(), bytes.end());
+    };
+    return transcript_tokenizer(read("ear/tokenizer/vocab.json"), read("ear/tokenizer/token_type.json"));
+}
 
 }  // namespace
 
 struct Ear::State {
+    program::Tokenizer tokenizer;
+    std::vector<int32_t> prompt;
     Weights weights;
     ear::Network network;
-    program::Tokenizer tokenizer;
     LogMel log_mel;
     PinnedArray<float> mel;
-    PinnedArray<int> prompt, token;
+    PinnedArray<int> tokens;        // the prompt, then the clip's
     Stream stream;                  // after the memory its work uses, so it drains before that is freed
 
-    std::vector<float> pcm, rows;
-    std::vector<ClipRange> clips;
-    std::vector<int32_t> start, said;   // the prompt, and the clip's tokens after it
-    std::string text;
+    std::vector<int16_t> pcm;
+    std::vector<std::span<const int16_t>> clips;   // of pcm
     size_t clip = 0;
-    int layer = 0, limit = 0;
-    bool hearing = false, cut_off = false;
+    int layer = 0, read = 0, known = 0;   // of the clip: the encoder layers done, the tokens read, the tokens there are
+    bool cut_off = false;
+    std::string text;
 
     explicit State(const core::ModelFile& pack);
     void start_clip();
-    void decode_prompt();
-    void read_token();
+    void encode();
+    bool decode();
     void end_clip();
 };
 
 Ear::State::State(const core::ModelFile& pack)
-    : weights(pack.range("ear/gguf")), network(weights, kFrames, kPositions), mel(pinned_array<float>((size_t) kFrames * ear::kBands)),
-      prompt(pinned_array<int>(ear::Network::kPrompt)), token(pinned_array<int>(1)) {
-    std::vector<uint8_t> vocab, types;
-    std::string err;
-    const auto view = [](const std::vector<uint8_t>& v) { return std::string_view((const char*) v.data(), v.size()); };
-    if (!pack.read("ear/tokenizer/vocab.json", vocab, err) || !pack.read("ear/tokenizer/token_type.json", types, err) ||
-        !load_transcript_vocabulary(tokenizer, view(vocab), view(types), err))
-        throw_runtime("speech: %s", err.c_str());
+    : tokenizer(load_tokenizer(pack)), prompt(transcript_prompt(tokenizer)), weights(pack.range("ear/gguf")),
+      network(weights, kFrames, (int) prompt.size() + token_limit(kLongestClip)),
+      mel(pinned_array<float>((size_t) kFrames * ear::kBands)), tokens(pinned_array<int>(prompt.size() + token_limit(kLongestClip))) {
+    std::copy(prompt.begin(), prompt.end(), tokens.get());
 }
 
-/// The current clip through the subsampler, and the first layers of the encoder.
+/// Makes the clip's log-mel rows and starts them through the subsampler.
 void Ear::State::start_clip() {
-    const ClipRange at = clips[clip];
-    std::vector<float> samples(pcm.begin() + (ptrdiff_t) at.begin, pcm.begin() + (ptrdiff_t) at.end);
-    limit = token_limit(samples.size());
-    samples.resize(std::max(samples.size(), kShortestClip));
-    log_mel.run(samples.data(), samples.size(), rows);
-    std::copy(rows.begin(), rows.end(), mel.get());
-    network.encode_mel(mel.get(), (int) (rows.size() / ear::kBands), stream.s);
-    said.clear();
-    layer = 0;
+    std::vector<int16_t> sound(clips[clip].begin(), clips[clip].end());
+    sound.resize(std::max(sound.size(), kShortestClip));
+    log_mel.run(sound, mel.get());
+    network.encode_mel(mel.get(), LogMel::rows(sound.size()), stream.s);
+    read = 0;
+    known = (int) prompt.size();
 }
 
-void Ear::State::decode_prompt() {
-    network.start_text(stream.s);
-    std::copy(start.begin(), start.end(), prompt.get());
-    check_cuda(cudaMemcpyAsync(network.prompt(), prompt.get(), start.size() * sizeof(int), cudaMemcpyHostToDevice, stream.s),
-               "cannot copy a prompt");
-    for (size_t i = 0; i < start.size(); ++i) network.decode(network.prompt() + i, (int) i, stream.s);
-}
-
-void Ear::State::read_token() {
-    check_cuda(cudaMemcpyAsync(token.get(), network.token(), sizeof(int), cudaMemcpyDeviceToHost, stream.s), "cannot copy a token");
+/// Runs the encoder's next layers.
+void Ear::State::encode() {
+    if (layer == 0) start_clip();
+    const int end = std::min(layer + kSlice, ear::kLayers);
+    network.encode_layers(layer, end, stream.s);
     stream.wait();
-    if (token[0] < 0 || token[0] >= ear::kVocab) throw_runtime("speech: the speech-to-text model gave no numbers");
-    said.push_back(token[0]);
+    layer = end;
+}
+
+/// Reads the tokens the decoder has not seen and picks one more; false when it was the clip's last.
+bool Ear::State::decode() {
+    for (; read < known; ++read) network.read_token(&tokens[read], read, stream.s);
+    network.pick_token(&tokens[known], stream.s);
+    stream.wait();
+    const int token = tokens[known++];
+    // the vocabulary spells every byte, so this is no answer: it is what the pick falls back to when no logit is a number
+    if (token == ear::kUnknownToken) throw_runtime("speech: the speech-to-text model gave no numbers");
+    return token != ear::kEndToken && known - (int) prompt.size() < token_limit(clips[clip].size());
 }
 
 void Ear::State::end_clip() {
-    append_transcript(text, transcript_text(tokenizer, said));
-    hearing = ++clip < clips.size();
-    if (!hearing && cut_off) drop_final_stop(text);
+    append_transcript(text, transcript_text(tokenizer, {tokens.get() + prompt.size(), tokens.get() + known}));
+    layer = 0;
+    if (++clip == clips.size() && cut_off) drop_final_stop(text);
 }
 
 Ear::Ear(const core::ModelFile& pack) : s_(std::make_unique<State>(pack)) {}
 Ear::~Ear() = default;
 
-void Ear::begin(std::span<const int16_t> pcm, std::string_view language, bool cut_off) {
-    reset();
-    std::string err;
-    if (!transcript_prompt(s_->tokenizer, language.empty() ? "unklang" : language, s_->start, err)) throw_invalid("speech: %s", err.c_str());
-    if (s_->start.size() > (size_t) ear::Network::kPrompt) throw_runtime("speech: a prompt of %zu tokens", s_->start.size());
-    if (pcm.empty()) return;
-    s_->pcm.resize(pcm.size());
-    std::transform(pcm.begin(), pcm.end(), s_->pcm.begin(), [](int16_t v) { return (float) v / 32768.f; });
-    s_->clips = split_recording(s_->pcm.data(), s_->pcm.size());
-    s_->cut_off = cut_off;
-    s_->hearing = true;
-    s_->layer = -1;
+void Ear::begin(std::span<const int16_t> pcm, bool cut_off) {
+    State& s = *s_;
+    s.pcm.assign(pcm.begin(), pcm.end());
+    s.clips = split_recording(s.pcm);
+    s.clip = 0;
+    s.layer = 0;
+    s.cut_off = cut_off;
+    s.text.clear();
 }
 
 bool Ear::next() {
     State& s = *s_;
-    if (!s.hearing) return false;
-    if (s.layer < 0) s.start_clip();
-    if (s.layer < ear::kLayers) {
-        const int end = std::min(s.layer + kSlice, ear::kLayers);
-        s.network.encode_layers(s.layer, end, s.stream.s);
-        s.stream.wait();
-        s.layer = end;
-        return true;
-    }
-    if (s.said.empty()) s.decode_prompt();
-    else s.network.decode(s.network.token(), (int) (s.start.size() + s.said.size()) - 1, s.stream.s);
-    s.read_token();
-    if (s.said.back() != ear::kEndToken && (int) s.said.size() < s.limit) return true;
-    s.end_clip();
-    s.layer = -1;
-    return s.hearing;
+    if (s.clip == s.clips.size()) return false;
+    if (s.layer < ear::kLayers) s.encode();
+    else if (!s.decode()) s.end_clip();
+    return s.clip < s.clips.size();
 }
 
 const std::string& Ear::text() const { return s_->text; }
-
-void Ear::reset() {
-    s_->hearing = false;
-    s_->text.clear();
-    s_->clip = 0;
-}
 
 }  // namespace basalt::speech

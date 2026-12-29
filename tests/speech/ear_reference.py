@@ -1,12 +1,12 @@
 """Stage-by-stage reference outputs of the speech-to-text model, from its transformers implementation.
 
-    python tests/speech/ear_reference.py --model DIR --out OUT [--language en] [--dtype float32] CLIP.wav...
+    python tests/speech/ear_reference.py --model DIR --out OUT [--dtype float32] CLIP.wav...
 
 DIR holds the original checkpoint (config.json, model.safetensors, tokenizer.json, processor_config.json). A clip is a
 mono 16 kHz WAV file of at most 35 s. For each clip OUT/<clip name>/ gets raw little-endian files, float32 unless named
 otherwise:
 
-    pcm.f32        the samples                          [samples]
+    pcm.i16        the samples, int16                   [samples]
     mel.f32        the normalised features              [frames][128]
     subsample.f32  the subsampler's rows                [rows][768]
     layer.N.f32    each encoder layer's output          [rows][768]
@@ -14,7 +14,6 @@ otherwise:
     tokens.i32     the prompt, then the greedy tokens   [prompt + tokens]
     logits.f32     the logits after each of them        [prompt + tokens][16384]
     text.txt       the transcript
-    language.txt   --language
 
 Rows past the clip's end are left out: they are zero or masked in the reference."""
 import argparse
@@ -30,7 +29,6 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--model", required=True)
     ap.add_argument("--out", required=True)
-    ap.add_argument("--language", default="en", help="a language code, or unklang to detect it")
     ap.add_argument("--dtype", default="float32", choices=("float32", "bfloat16"))
     ap.add_argument("clips", nargs="+")
     a = ap.parse_args()
@@ -40,7 +38,7 @@ def main():
     features = CohereAsrFeatureExtractor.from_pretrained(a.model)
     tokenizer = PreTrainedTokenizerFast.from_pretrained(a.model)
     prompt = [model.config.decoder_start_token_id] + tokenizer.convert_tokens_to_ids(
-        ["<|startofcontext|>", "<|startoftranscript|>", "<|pnc|>", "<|verbatim|>", f"<|{a.language}|>"])
+        ["<|startofcontext|>", "<|startoftranscript|>", "<|pnc|>", "<|verbatim|>", "<|unklang|>"])
     encoder = model.model.encoder
     for clip in a.clips:
         out = pathlib.Path(a.out) / pathlib.Path(clip).stem
@@ -49,11 +47,11 @@ def main():
         def save(name, x):
             x.detach().float().contiguous().numpy().astype("<f4").tofile(out / f"{name}.f32")
 
-        pcm, rate = soundfile.read(clip, dtype="float32")
+        pcm, rate = soundfile.read(clip, dtype="int16")
         if rate != 16000 or pcm.ndim != 1 or len(pcm) > 35 * rate:
             raise SystemExit(f"{clip}: not a mono 16 kHz clip of at most 35 s")
-        save("pcm", torch.from_numpy(pcm))
-        batch = features(pcm, sampling_rate=rate, return_tensors="pt")
+        pcm.astype("<i2").tofile(out / "pcm.i16")
+        batch = features(pcm / np.float32(32768), sampling_rate=rate, return_tensors="pt")
         mel, mask = batch["input_features"], batch["attention_mask"]
         frames = int(mask.sum())
         rows = -(-frames // model.config.encoder_config.subsampling_factor)
@@ -73,7 +71,6 @@ def main():
         save("logits", model(input_features=mel.to(dtype), attention_mask=mask, decoder_input_ids=torch.tensor([ids])).logits[0])
         text = tokenizer.decode(ids, skip_special_tokens=True).strip()
         (out / "text.txt").write_text(text, encoding="utf-8")
-        (out / "language.txt").write_text(a.language, encoding="utf-8")
         print(f"{out.name}: {frames} frames, {rows} rows, {len(ids) - len(prompt)} tokens: {text}", flush=True)
 
 

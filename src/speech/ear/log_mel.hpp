@@ -5,22 +5,27 @@
 // clip's own length, so the same clip always gives the same rows.
 #pragma once
 
+#include <complex>
 #include <cstddef>
+#include <cstdint>
+#include <span>
 #include <vector>
+
+#include "shape.hpp"
 
 namespace basalt::speech {
 
 class LogMel {
 public:
-    static constexpr int kRate = 16000, kHop = 160, kWindow = 400, kFft = 512, kBins = kFft / 2 + 1, kBands = 128;
+    static constexpr int kHop = 160;
 
     LogMel();
 
     /// The rows of a clip of `samples` samples.
     static int rows(size_t samples) { return (int) (samples / kHop); }
 
-    /// `out` becomes [rows(samples)][kBands]. A clip has at least two rows.
-    void run(const float* pcm, size_t samples, std::vector<float>& out) const;
+    /// Fills out [rows(pcm.size())][ear::kBands]. A clip has at least two rows.
+    void run(std::span<const int16_t> pcm, float* out) const;
 
 private:
     struct Band {
@@ -28,11 +33,11 @@ private:
         std::vector<float> weights;  ///< from `first` on
     };
     std::vector<Band> bands_;
-    std::vector<double> window_;     ///< [kWindow]
-    std::vector<double> turn_cos_, turn_sin_;   ///< the transform's roots of unity, [kFft / 2]
+    std::vector<double> window_;                ///< of a whole transform, zero at both ends
+    std::vector<std::complex<double>> roots_;   ///< the transform's roots of unity, clockwise from 1 to -1
 };
 
-/// `out` becomes what torch.randn gives for `count` >= 16 floats from a generator seeded with `seed`.
-void seeded_normal(unsigned seed, size_t count, std::vector<float>& out);
+/// What torch.randn gives for `count` >= 16 floats from a generator seeded with `seed`.
+std::vector<float> seeded_normal(unsigned seed, size_t count);
 
 }  // namespace basalt::speech

@@ -1,31 +1,28 @@
 // src/speech/ear/clip.cpp - see clip.hpp.
 #include "clip.hpp"
 
-#include <algorithm>
 #include <limits>
 
 namespace basalt::speech {
 
-std::vector<ClipRange> split_recording(const float* pcm, size_t samples) {
-    constexpr size_t kSearch = 5 * 16000, kWindow = 1600;
-    std::vector<ClipRange> clips;
-    size_t begin = 0;
-    while (samples - begin > kLongestClip) {
-        const size_t limit = begin + kLongestClip;
-        size_t cut = limit - kSearch;
-        double quietest = std::numeric_limits<double>::infinity();
-        for (size_t w = limit - kSearch; w + kWindow < limit; w += kWindow) {
-            double energy = 0;
-            for (size_t i = w; i < w + kWindow; ++i) energy += (double) pcm[i] * pcm[i];
+std::vector<std::span<const int16_t>> split_recording(std::span<const int16_t> pcm) {
+    constexpr size_t kSearch = 5 * Ear::kRate, kWindow = Ear::kRate / 10;
+    std::vector<std::span<const int16_t>> clips;
+    while (pcm.size() > kLongestClip) {
+        size_t cut = 0;
+        int64_t quietest = std::numeric_limits<int64_t>::max();
+        for (size_t at = kLongestClip - kSearch; at + kWindow < kLongestClip; at += kWindow) {
+            int64_t energy = 0;
+            for (const int64_t v : pcm.subspan(at, kWindow)) energy += v * v;
             if (energy < quietest) {
                 quietest = energy;
-                cut = w;
+                cut = at;
             }
         }
-        clips.push_back({begin, cut});
-        begin = cut;
+        clips.push_back(pcm.first(cut));
+        pcm = pcm.subspan(cut);
     }
-    clips.push_back({begin, samples});
+    if (!pcm.empty()) clips.push_back(pcm);
     return clips;
 }
 

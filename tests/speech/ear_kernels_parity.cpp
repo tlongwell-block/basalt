@@ -6,7 +6,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
-#include <limits>
 
 #include "ear_kernels.cuh"
 #include "kernel_rows.hpp"
@@ -68,13 +67,13 @@ void rows_alone(int T, bool timed) {
     const Rows x = random_rows((size_t) T * kChannels, 2.f), x_bias = random_rows(kChannels, 0.5f);
     auto dx = up(x);
     const auto dxb = up(x_bias);
-    bias_silu(dx.get(), dxb.get(), T, kChannels, nullptr);
+    bias_silu(dx.get(), dxb.get(), T, nullptr);
     const Rows silued = down(dx.get(), x.size());
     compare("bias_silu", T, silued, activated(x, x_bias));
     auto one = up(Rows(x.end() - kChannels, x.end()));
-    bias_silu(one.get(), dxb.get(), 1, kChannels, nullptr);
+    bias_silu(one.get(), dxb.get(), 1, nullptr);
     same_alone("bias_silu", T, down(one.get(), kChannels), silued);
-    if (timed) time("bias_silu", T, 2 * x.size() * sizeof(float), [&] { bias_silu(dx.get(), dxb.get(), T, kChannels, nullptr); });
+    if (timed) time("bias_silu", T, 2 * x.size() * sizeof(float), [&] { bias_silu(dx.get(), dxb.get(), T, nullptr); });
 
     for (const int width : {kFfn, kTextFfn})
         for (const bool with_bias : {true, false}) {
@@ -109,34 +108,10 @@ void reach(int T, bool timed) {
             want[(size_t) t * kWidth + c] = (float) silu(sum);
         }
     const auto dg = up(g), dgb = up(g_bias), dt = up(taps), db = up(bias), out = device_array<float>(want.size());
-    const auto launch = [&] { gated_reach(dg.get(), dgb.get(), dt.get(), db.get(), out.get(), T, kWidth, nullptr); };
+    const auto launch = [&] { gated_reach(dg.get(), dgb.get(), dt.get(), db.get(), out.get(), T, nullptr); };
     launch();
     compare("gated_reach", T, down(out.get(), want.size()), want);
     if (timed) time("gated_reach", T, (g.size() + want.size()) * sizeof(float), launch);
-}
-
-void best() {
-    const auto token = device_array<int>(1);
-    const auto pick = [&](const Rows& logits, int want, const char* what) {
-        const auto d = up(logits);
-        best_token(d.get(), kVocab, token.get(), nullptr);
-        int got = -1;
-        check_cuda(cudaMemcpy(&got, token.get(), sizeof got, cudaMemcpyDeviceToHost), "copy");
-        bad += got != want;
-        std::printf("%-16s %s: %d%s\n", "best_token", what, got, got == want ? "" : "   <-- WRONG");
-    };
-    const Rows x = random_rows(kVocab, 5.f);
-    pick(x, (int) (std::max_element(x.begin(), x.end()) - x.begin()), "random logits");
-    for (const int at : {0, 255, 256, 9000, kVocab - 1}) {
-        Rows y = x;
-        y[at] = 100.f;
-        pick(y, at, "one large");
-        y[kVocab - 1] = 100.f;
-        pick(y, at, "two equal ones");
-    }
-    pick(Rows(kVocab, std::numeric_limits<float>::quiet_NaN()), kVocab, "no number");
-    const auto d = up(x);
-    time("best_token", 1, kVocab * sizeof(float), [&] { best_token(d.get(), kVocab, token.get(), nullptr); });
 }
 
 }  // namespace
@@ -149,7 +124,6 @@ int main() try {
         rows_alone(T, T == 1 || T == 63);
         reach(T, T == 63);
     }
-    best();
     std::printf(bad ? "%d WRONG\n" : "all ok\n", bad);
     return bad != 0;
 } catch (const std::exception& e) {

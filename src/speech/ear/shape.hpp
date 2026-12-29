@@ -12,7 +12,7 @@ inline constexpr int kBands = 128, kChannels = 256;   // log-mel bands, the subs
 inline constexpr int kWidth = 768, kFfn = 2304, kLayers = 24, kReach = 9;
 inline constexpr int kTextWidth = 1024, kTextFfn = 3072, kTextKvHeads = 4, kTextLayers = 4;
 inline constexpr int kHeads = 8, kHeadDim = 128;      // of every attention; the encoder's heads are padded to it
-inline constexpr int kVocab = 16384, kEndToken = 3;
+inline constexpr int kVocab = 16384, kUnknownToken = 0, kEndToken = 3;
 inline constexpr float kNormEps = 2.44140625e-10f;
 
 /// The encoder's rows for `frames` log-mel rows: three halvings, each rounded up.
