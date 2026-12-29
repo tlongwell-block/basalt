@@ -1,9 +1,8 @@
 """The speech-to-text model of a speech pack: a Cohere Transcribe checkpoint as the tensors src/speech/ear reads.
 
-    python tools/convert/speech_ear.py CHECKPOINT_DIR OUT.gguf      # the weights alone, for the parity programs
-
 Matrices stay BF16 and hold what one product computes: the queries, keys and values of a layer are one matrix, a
-feed-forward's gate and up projections another. Everything else is F32. Three things are worked into the weights, so the engine does not compute them:
+feed-forward's gate and up projections another. Everything else is F32. Three things are worked into the weights, so the
+engine does not compute them:
 
 - the batch norm after the encoder's depthwise convolution, a scale and a shift of its taps;
 - the half with which the encoder adds its feed-forward layers;
@@ -14,17 +13,14 @@ from __future__ import annotations
 import json
 import pathlib
 import re
-import sys
 
 import numpy as np
 
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
-
-import model_sections as S  # noqa: E402
-from checkpoint_file import Checkpoint  # noqa: E402
-from tokenizer import BYTE_TO_UNICODE  # noqa: E402
-from gguf_writer import GGUFWriter  # noqa: E402
-from quant_codecs import _bf16_to_f32  # noqa: E402
+import model_sections as S
+from checkpoint_file import Checkpoint
+from gguf_writer import GGUFWriter
+from quant_codecs import _bf16_to_f32
+from tokenizer import BYTE_TO_UNICODE
 
 CONTROL, NORMAL, BYTE = 3, 1, 6     # GGUF's token types
 LEFT_OUT = ("fp8_scales.safetensors",)   # for runtimes that make the weights FP8
@@ -78,10 +74,6 @@ def _check(config: dict) -> None:
                 raise S.ConvertError(f"config.json: {part}.{key} is {config[part].get(key)}, the engine runs {value}")
         if config[part]["rope_parameters"] != {"rope_type": "default", "rope_theta": 10000.0}:
             raise S.ConvertError(f"config.json: {part}.rope_parameters are not the plain ones with base 10000")
-
-
-def checkpoint(directory: str) -> Checkpoint:
-    return Checkpoint(directory, single=True, skip=LEFT_OUT)
 
 
 def weights(ck: Checkpoint) -> GGUFWriter:
@@ -189,11 +181,5 @@ def tokenizer(directory: pathlib.Path) -> dict:
 
 def build(directory: str) -> tuple[GGUFWriter, dict]:
     """The model's GGUF and its tokenizer's GGUF metadata."""
-    ck = checkpoint(directory)
+    ck = Checkpoint(directory, single=True, skip=LEFT_OUT)
     return weights(ck), tokenizer(ck.dir)
-
-
-if __name__ == "__main__":
-    if len(sys.argv) != 3:
-        sys.exit(__doc__)
-    weights(checkpoint(sys.argv[1])).write(sys.argv[2])
