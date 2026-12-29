@@ -23,14 +23,13 @@ constexpr int kFrames = (int) (kLongestClip / LogMel::kHop);
 constexpr int kSlice = 6;   // the encoder layers of a slice
 
 program::Tokenizer load_tokenizer(const core::ModelFile& pack) {
-    std::vector<uint8_t> vocab, types;
-    std::string err;
-    const auto view = [](const std::vector<uint8_t>& v) { return std::string_view((const char*) v.data(), v.size()); };
-    program::Tokenizer tokenizer;
-    if (!pack.read("ear/tokenizer/vocab.json", vocab, err) || !pack.read("ear/tokenizer/token_type.json", types, err) ||
-        !load_transcript_vocabulary(tokenizer, view(vocab), view(types), err))
-        throw_runtime("speech: %s", err.c_str());
-    return tokenizer;
+    const auto read = [&](const char* section) {
+        std::vector<uint8_t> bytes;
+        std::string err;
+        if (!pack.read(section, bytes, err)) throw_runtime("speech: %s", err.c_str());
+        return std::string(bytes.begin(), bytes.end());
+    };
+    return transcript_tokenizer(read("ear/tokenizer/vocab.json"), read("ear/tokenizer/token_type.json"));
 }
 
 }  // namespace

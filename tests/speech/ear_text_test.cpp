@@ -73,7 +73,7 @@ void clips() {
 }
 
 // A vocabulary with the marks (0..5), every byte's fallback token from 6 on, then a few words.
-bool load(basalt::program::Tokenizer& t, const char* last_mark, std::string& err) {
+basalt::program::Tokenizer vocabulary(const char* last_mark) {
     const char* marks[] = {"<|endoftext|>", "<|startoftranscript|>", "<|pnc|>", "<|startofcontext|>", "<|verbatim|>", last_mark};
     std::string vocab = "{", types = "[";
     int id = 0;
@@ -89,13 +89,11 @@ bool load(basalt::program::Tokenizer& t, const char* last_mark, std::string& err
         add(s, 6);
     }
     for (const char* w : {"\\u0120", "\\u0120Hello", ",", "\\u0120world", "."}) add(w, 1);   // U+0120 spells a space
-    return load_transcript_vocabulary(t, vocab + "}", types + "]", err);
+    return transcript_tokenizer(vocab + "}", types + "]");
 }
 
 void text() {
-    basalt::program::Tokenizer t, other;
-    std::string err;
-    check(load(t, "<|unklang|>", err) && load(other, "<|en|>", err), "the vocabulary loads", err);
+    basalt::program::Tokenizer t = vocabulary("<|unklang|>"), other = vocabulary("<|en|>");
     constexpr int kByte = 6, kSpace = kByte + 256, kHello = kSpace + 1, kComma = kSpace + 2, kWorld = kSpace + 3, kStop = kSpace + 4;
     check(transcript_prompt(t) == std::vector<int32_t>{kSpace, 3, 1, 2, 4, 5}, "the prompt is a space and its marks");
     try {

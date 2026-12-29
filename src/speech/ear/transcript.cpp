@@ -41,10 +41,13 @@ uint32_t last_character(std::string_view s) {
 
 }  // namespace
 
-bool load_transcript_vocabulary(program::Tokenizer& tokenizer, std::string_view vocab_json, std::string_view types_json, std::string& err) {
+program::Tokenizer transcript_tokenizer(std::string_view vocab_json, std::string_view types_json) {
+    program::Tokenizer tokenizer;
+    std::string err;
     tokenizer.set_sentencepiece(true);
     tokenizer.set_pretokenize([](const char*, size_t size, std::vector<size_t>& ends) { ends.assign(1, size); });
-    return tokenizer.load(vocab_json, {}, types_json, err);
+    if (!tokenizer.load(vocab_json, {}, types_json, err)) throw_runtime("speech: %s", err.c_str());
+    return tokenizer;
 }
 
 std::vector<int32_t> transcript_prompt(program::Tokenizer& tokenizer) {

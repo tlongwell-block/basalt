@@ -10,9 +10,9 @@
 
 namespace basalt::speech {
 
-/// Loads the model's vocabulary, spelled as a pack spells one (Tokenizer::load), for the calls below: they read tokens and
-/// look up single ones, so it comes without its merges.
-bool load_transcript_vocabulary(program::Tokenizer& tokenizer, std::string_view vocab_json, std::string_view types_json, std::string& err);
+/// The model's vocabulary, spelled as a pack spells one (Tokenizer::load). The calls below read tokens and look up single
+/// ones, so it has no merges. Throws std::runtime_error for a malformed one.
+program::Tokenizer transcript_tokenizer(std::string_view vocab_json, std::string_view types_json);
 
 /// The tokens the decoder starts from; the last lets the model tell the language itself. Throws std::runtime_error when the
 /// vocabulary lacks one.
