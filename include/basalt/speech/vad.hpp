@@ -12,7 +12,7 @@ namespace basalt::speech {
 /// The detector for one microphone. Streams that share a pack each have their own.
 class Vad {
 public:
-    static constexpr int kRate = 16000, kWindow = 512;   ///< 32 ms
+    static constexpr int kWindow = 512;   ///< 32 ms at 16 kHz
 
     /// Reads the pack's `vad/gguf` section. Throws std::runtime_error when it does not hold the detector.
     explicit Vad(const core::ModelFile& pack);
