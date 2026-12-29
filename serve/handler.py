@@ -278,14 +278,17 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 self.connection.settimeout(KEEP_ALIVE_S)
                 self.rfile.raw.deadline = time.monotonic() + HTTP_HEAD_S
 
+        def _allowed_origin(self, origin) -> bool:
+            return self._split_page(origin) or origin_allowed(
+                origin, self.headers.get("Host"), shared.host_names, [*shared.trusted_origins, *shared.cors_origins])
+
         def _foreign_page(self) -> bool:
             """Without an API key, refuse a /v1 or MODEL_PATHS POST from another site's page: its Origin must be
             allowed (no Origin is fine) and, with one, the body must be JSON."""
             origin = self.headers.get("Origin")
             if shared.api_key or not origin:
                 return False
-            if not origin_allowed(origin, self.headers.get("Host"), shared.host_names,
-                                  [*shared.trusted_origins, *shared.cors_origins]) and not self._split_page(origin):
+            if not self._allowed_origin(origin):
                 print(f"[server] error: refused a request from web page {origin!r} "
                       f"(--api-key KEY, --allowed-host, --cors-origin)", flush=True)
                 self._json(403, {"error": {"type": "forbidden", "message":
@@ -471,9 +474,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 if not self._authorized():
                     return
                 origin = self.headers.get("Origin")
-                if origin and not self._split_page(origin) and not origin_allowed(
-                        origin, self.headers.get("Host"), shared.host_names,
-                        [*shared.trusted_origins, *shared.cors_origins]):
+                if origin and not self._allowed_origin(origin):
                     return self._json(403, {"error": {"message": "forbidden origin"}})
                 from serve.realtime import upgrade
                 return upgrade(self, router)

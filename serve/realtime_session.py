@@ -1,8 +1,9 @@
 """Conversation state. The socket owns the microphone and can cancel either worker."""
 import base64
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, closing, nullcontext
+from contextlib import closing, nullcontext
 import json
+from queue import SimpleQueue
 import re
 import threading
 import uuid
@@ -66,7 +67,7 @@ class Conversation:
             if self.cancel.is_set():
                 return
             self.cancel.set()
-            if self.task and not self.task.done():
+            if self.task:
                 self.task.cancel()
             if self.responding:
                 # A client can supply the precise playback cursor after barge-in.
@@ -110,8 +111,9 @@ class Conversation:
                     raise ValueError
                 if self.responding:
                     self.interrupt()
-                self.playback = [(end, text) for end, text in self.playback if end <= ms * 24]
-                self.message["content"] = "".join(text for _, text in self.playback).strip()
+                while self.playback and self.playback[-1][0] > ms * 24:
+                    self.playback.pop()
+                self.update_transcript()
                 self.send("conversation.item.truncated", item_id=self.item, audio_end_ms=ms)
             elif kind == "conversation.item.create":
                 item = event["item"]
@@ -192,65 +194,28 @@ class Conversation:
             self.task = self.worker.submit(self.respond, pcm, self.cancel, partial)
 
     def respond(self, pcm, cancel, partial):
-        def check():
-            if cancel.is_set():
-                raise InterruptedError
-
-        first = ExitStack()     # ahead of other prompts until the reply is written: one read late in it would be heard
         try:
-            first.enter_context(self.first(cancel))
-            check()
-            self.speech.reset_voice()
-            if pcm:
-                with closing(self.speech.request("HEAR", pcm, cancel, partial=partial)) as heard:
-                    transcript = next(heard).strip()
-                with self.lock:
-                    check()
-                    self.send("conversation.item.input_audio_transcription.completed", transcript=transcript)
-                    if not transcript:
-                        return
-                    for key in self.pending:
-                        self.history.append(dict(role="tool", tool_call_id=key, content="Cancelled"))
-                    self.pending.clear()
-                    self.history.append(dict(role="user", content=transcript))
-            with self.lock:
-                check()
-                history = [dict(role="system", content=self.settings["instructions"])]
-                history.extend(m.copy() for m in self.history if m["role"] != "assistant"
-                               or m["content"] or m.get("tool_calls"))
-                tools = self.settings["tools"]
-                self.message = dict(role="assistant", content="")
-                self.history.append(self.message)
-                self.item = uuid.uuid4().hex
-                self.playback = []
-                self.responding = True
-                self.send("response.created", item_id=self.item)
-            calls = []
             with ThreadPoolExecutor(max_workers=1) as mouth:
-                futures = []
-                text = ""
-                with closing(self.generate(history, tools, cancel)) as stream:
-                    for ev in stream:
-                        check()
-                        if futures and futures[-1].done():
-                            futures[-1].result()
-                        if ev.kind == "tool_call":
-                            calls.append(dict(id=ev.call.id, type="function", function=dict(
-                                name=ev.call.name, arguments=json.dumps(ev.call.arguments))))
-                            continue
-                        text += ev.text
-                        while end := phrase_end(text):
-                            phrase, text = text[:end], text[end:]
-                            if not phrase.strip():
-                                continue
-                            futures.append(mouth.submit(self.say, phrase, cancel))
-                first.close()
-                if text.strip():
-                    futures.append(mouth.submit(self.say, text, cancel))
-                for future in futures:
-                    future.result()
+                with self.first(cancel):
+                    if cancel.is_set():
+                        return
+                    self.speech.reset_voice()
+                    transcript = self.speech.hear(pcm, cancel, partial=partial) if pcm else None
+                    with self.lock:
+                        stream = self.begin_reply(transcript, cancel)
+                    if stream is None:
+                        return
+                    phrases = SimpleQueue()
+                    speaking = mouth.submit(self.speak, phrases, cancel)
+                    try:
+                        with closing(stream):
+                            calls = self.write_reply(stream, phrases, speaking, cancel)
+                    finally:
+                        phrases.put(None)
+                speaking.result()
             with self.lock:
-                check()
+                if cancel.is_set():
+                    return
                 if calls:
                     self.message["tool_calls"] = calls
                     for call in calls:
@@ -267,14 +232,60 @@ class Conversation:
                     if self.responding:
                         self.responding = False
                         self.send("response.done", item_id=self.item, status="failed")
-        finally:
-            first.close()
 
-    def say(self, phrase, cancel):
+    def begin_reply(self, transcript, cancel):
         if cancel.is_set():
             return
+        if transcript is not None:
+            self.send("conversation.item.input_audio_transcription.completed", transcript=transcript)
+            if not transcript:
+                return
+            for key in self.pending:
+                self.history.append(dict(role="tool", tool_call_id=key, content="Cancelled"))
+            self.pending.clear()
+            self.history.append(dict(role="user", content=transcript))
+        history = [dict(role="system", content=self.settings["instructions"])]
+        history.extend(m.copy() for m in self.history if m["role"] != "assistant" or m["content"] or m.get("tool_calls"))
+        self.message = dict(role="assistant", content="")
+        self.history.append(self.message)
+        self.item = uuid.uuid4().hex
+        self.playback = []
+        self.responding = True
+        self.send("response.created", item_id=self.item)
+        return self.generate(history, self.settings["tools"], cancel)
+
+    @staticmethod
+    def write_reply(stream, phrases, speaking, cancel):
+        calls = []
+        text = ""
+        for event in stream:
+            if cancel.is_set():
+                raise InterruptedError
+            if speaking.done():
+                speaking.result()
+            if event.kind == "tool_call":
+                call = event.call
+                function = dict(name=call.name, arguments=json.dumps(call.arguments))
+                calls.append(dict(id=call.id, type="function", function=function))
+                continue
+            text += event.text
+            while end := phrase_end(text):
+                phrase, text = text[:end], text[end:]
+                if phrase.strip():
+                    phrases.put(phrase)
+        if text.strip():
+            phrases.put(text)
+        return calls
+
+    def speak(self, phrases, cancel):
+        for phrase in iter(phrases.get, None):
+            if cancel.is_set():
+                return
+            self.say(phrase, cancel)
+
+    def say(self, phrase, cancel):
         samples = 0
-        with closing(self.speech.request("SAY", phrase.strip().encode(), cancel)) as audio:
+        with closing(self.speech.say(phrase.strip(), cancel)) as audio:
             for chunk in audio:
                 samples += len(base64.b64decode(chunk, validate=True)) // 2
                 with self.lock:
@@ -285,6 +296,9 @@ class Conversation:
             if not cancel.is_set() and samples:
                 end = samples + (self.playback[-1][0] if self.playback else 0)
                 self.playback.append((end, phrase))
-                self.message["content"] = "".join(text for _, text in self.playback).strip()
+                self.update_transcript()
                 self.send("response.output_audio_transcript.delta", item_id=self.item, delta=phrase,
                           audio_end_ms=(end + 23) // 24)
+
+    def update_transcript(self):
+        self.message["content"] = "".join(text for _, text in self.playback).strip()

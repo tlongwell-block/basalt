@@ -80,6 +80,7 @@ class EnginePrefixes:
                     if not getattr(self, "starting", False) and first is entry and room:
                         permits[permit] = self.gen
                         return permit
+                    self.release_priority(cancel)
                     self.slot_cv.wait(timeout=0.5 if not ping else 0)
                 if ping or time.monotonic() - beat >= self.PREFIX_BEAT_S:
                     beat, ping = time.monotonic(), False
@@ -208,6 +209,7 @@ class EnginePrefixes:
                 return False
             if not self._prefix_blocked(flight):
                 return True
+            self.release_priority(cancel)
             self.prefix_waiting = getattr(self, "prefix_waiting", 0) + 1
             self.slot_cv.notify_all()
 

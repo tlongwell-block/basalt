@@ -388,7 +388,8 @@ class MouthTest(Case):
 
     def test_a_voice_that_does_not_fit_is_refused(self):
         good = self.src.voice
-        for change in ({"codes": [[0] * 15]}, {"codes": [[Breeze.CODES] * 16]}, {"codes": [[-1] * 16]}, {"rms": 0}, {"text": None}):
+        for change in ({"codes": [[0] * 15]}, {"codes": [[Breeze.CODES] * 16]}, {"codes": [[-1] * 16]},
+                       {"codes": [[0.5] * 16]}, {"codes": [[1] * 16, []]}, {"rms": 0}, {"text": None}):
             self.src.voice = {**good, **change}
             with self.subTest(change), self.assertRaises(S.ConvertError):
                 self.build()
@@ -488,6 +489,14 @@ class VadTest(Case):
         x, h = self.rng.standard_normal((2, 128))
         self.close(np.concatenate([x, h]) @ t["cell"] + t["cell.bias"],
                    w["lstm_cell.weight_ih"] @ x + w["lstm_cell.bias_ih"] + w["lstm_cell.weight_hh"] @ h + w["lstm_cell.bias_hh"])
+
+    def test_short_bias_cannot_broadcast_over_the_cell(self):
+        path = self.dir / "vad.safetensors"
+        w = silero(path)
+        w.add("F32", "lstm_cell.bias_ih", 1)
+        w.write(path)
+        with self.assertRaisesRegex(S.ConvertError, "bias_ih"):
+            speech_vad.build(str(path))
 
     def test_another_shape_is_refused(self):
         with mock.patch.dict(speech_vad.SHAPES, {"conv1.weight": [128, 65, 3]}):

@@ -1,6 +1,7 @@
 """One duplex voice connection on the API listener."""
 import base64
 from contextlib import closing
+from functools import partial
 import json
 import threading
 import uuid
@@ -23,6 +24,7 @@ def chat(router, svc, session, history, tools, cancel):
         while not router.wait(turn, 0.05):
             if cancel.is_set():
                 return
+            svc.engine.release_priority(cancel)
             router.check_timeout(turn)
         if cancel.is_set():
             return
@@ -39,9 +41,9 @@ def chat(router, svc, session, history, tools, cancel):
 
 def upgrade(handler, router):
     svc = router.service_for(None)
-    speech = getattr(getattr(svc, "engine", None), "speech", None)
-    run = speech.run if speech else None
-    if not run or run.ended or run.info.get("speech") != 1 or svc in router.pools:
+    engine = getattr(svc, "engine", None)
+    speech = getattr(engine, "speech", None)
+    if not speech or speech.run.ended or speech.run.info.get("speech") != 1 or svc in router.pools:
         return handler._json(404, {"error": {"message": "speech unavailable"}})
     ws = WSConnection(ConnectionType.SERVER)
     try:
@@ -54,25 +56,20 @@ def upgrade(handler, router):
             raise ValueError
     except (ProtocolError, ValueError, StopIteration):
         return handler._json(400, {"error": {"message": "expected WebSocket upgrade"}})
-    if not run.speech.owner.acquire(False):
+    if not speech.owner.acquire(False):
         return handler._json(409, {"error": {"message": "speech busy"}})
     try:
         handler.close_connection = True
         handler.rfile.raw.deadline = None
-        session = uuid.uuid4().hex
-
-        def generate(history, tools, cancel):
-            return chat(router, svc, session, history, tools, cancel)
-
-        with run.speech.operation() as mic:
-            exchange(handler, ws, run.speech, mic, generate, svc.engine.goes_first)
+        generate = partial(chat, router, svc, uuid.uuid4().hex)
+        exchange(handler, ws, speech, generate, engine.goes_first)
     except (OSError, ProtocolError, RuntimeError, ValueError):
         return
     finally:
-        run.speech.owner.release()
+        speech.owner.release()
 
 
-def exchange(handler, ws, speech, mic, generate, first):
+def exchange(handler, ws, speech, generate, first):
     lock = threading.Lock()
 
     def send(event):
@@ -82,11 +79,10 @@ def exchange(handler, ws, speech, mic, generate, first):
     def emit(data):
         send(events.TextMessage(data=json.dumps(data)))
 
-    voice = Conversation(speech, mic, generate, emit, first)
-    try:
+    with speech.operation() as mic, closing(Conversation(speech, mic, generate, emit, first)) as voice:
         send(events.AcceptConnection())
         emit({"type": "session.created", "session": voice.settings})
-        parts, size = [], 0
+        text = bytearray()
         while data := handler.rfile.read1(16384):
             with lock:
                 ws.receive_data(data)
@@ -101,16 +97,13 @@ def exchange(handler, ws, speech, mic, generate, first):
                     send(events.CloseConnection(code=1003))
                     return
                 if isinstance(event, events.TextMessage):
-                    size += len(event.data.encode())
-                    if size > 256 * 1024:
+                    text.extend(event.data.encode())
+                    if len(text) > 256 * 1024:
                         send(events.CloseConnection(code=1009))
                         return
-                    parts.append(event.data)
                     if event.message_finished:
-                        text, parts, size = "".join(parts), [], 0
                         try:
-                            voice.handle(json.loads(text))
+                            voice.handle(json.loads(text.decode()))
                         except (ValueError, TypeError, KeyError, RecursionError):
                             emit({"type": "error", "error": {"message": "invalid realtime event"}})
-    finally:
-        voice.close()
+                        text.clear()

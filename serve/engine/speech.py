@@ -84,32 +84,36 @@ class Speech:
             self.send("HUSH", self.last_phrase)
             self.last_phrase = None
 
+    @contextmanager
     def request(self, kind, data, cancel, *, partial=False):
         with self.operation() as key:
             if cancel.is_set():
                 raise InterruptedError
-            if kind == "SAY":
-                self.last_phrase = key
             self.send(kind, key, data, partial=partial)
-            complete = False
-            seq = 0
             try:
-                while True:
-                    event, payload = self.receive(key, cancel)
-                    if kind == "HEAR" and event == "HEARD":
-                        complete = True
-                        yield json.loads(payload)
-                        return
-                    if kind == "SAY" and event == "SAID":
-                        complete = True
-                        return
-                    index, _, audio = payload.partition(" ")
-                    if kind != "SAY" or event != "AUDIO" or index != str(seq):
-                        raise EngineError("unexpected speech reply")
-                    seq += 1
-                    yield audio
-            finally:
-                if not complete and not self.run.ended:
+                yield key
+            except BaseException:  # includes closing an unfinished audio iterator
+                if not self.run.ended:
                     self.send("HUSH", key)
-                    if key == self.last_phrase:
-                        self.last_phrase = None
+                if key == self.last_phrase:
+                    self.last_phrase = None
+                raise
+
+    def hear(self, pcm, cancel, *, partial):
+        with self.request("HEAR", pcm, cancel, partial=partial) as key:
+            kind, text = self.receive(key, cancel)
+            if kind != "HEARD":
+                raise EngineError("expected HEARD")
+            return json.loads(text).strip()
+
+    def say(self, text, cancel):
+        with self.request("SAY", text.encode(), cancel) as key:
+            self.last_phrase = key
+            for seq in count():
+                kind, payload = self.receive(key, cancel)
+                if kind == "SAID":
+                    return
+                index, _, audio = payload.partition(" ")
+                if kind != "AUDIO" or index != str(seq):
+                    raise EngineError("unexpected speech reply")
+                yield audio

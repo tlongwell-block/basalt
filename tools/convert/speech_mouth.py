@@ -51,15 +51,8 @@ def inv_freq(head_dim: int, theta: float, scaling: dict | None = None) -> np.nda
 
 class Mouth:
     def __init__(self, breeze: str):
-        root = pathlib.Path(breeze)
-        self.ck = Checkpoint(root)
-        codec = root / "audio_tokenizer" / "model.safetensors"
-        if not codec.is_file():
-            raise S.ConvertError(f"{codec} not found")
-        head, base = S.read_safetensors_header(codec)
-        self.codec_file = codec
-        self.codec_head = {k: (v["dtype"], v["shape"], base + v["data_offsets"][0], v["data_offsets"][1] - v["data_offsets"][0])
-                           for k, v in head.items() if k != "__metadata__"}
+        self.ck = Checkpoint(breeze)
+        self.audio = Checkpoint(self.ck.dir / "audio_tokenizer", single=True)
         self.w = GGUFWriter()
 
     # ---- reading
@@ -75,12 +68,8 @@ class Mouth:
 
     def codec(self, name: str) -> np.ndarray:
         name = "decoder." + name
-        if name not in self.codec_head:
-            raise S.ConvertError(f"{self.codec_file} has no {name}")
-        dtype, shape, off, n = self.codec_head[name]
-        if dtype != "F32":
-            raise S.ConvertError(f"{self.codec_file}: {name} is {dtype}")
-        return np.fromfile(self.codec_file, dtype="<f4", count=n // 4, offset=off).reshape(shape)
+        self.audio.need(name, "F32")
+        return self.audio.values(name)
 
     # ---- writing: a matrix is [rows][cols]
     def bf16(self, name: str, bits: np.ndarray) -> None:
@@ -123,24 +112,21 @@ class Mouth:
                      "post2": "post_feedforward_layernorm", "q_norm": "self_attn.q_norm", "k_norm": "self_attn.k_norm"}, 1.0, self.bf16)
         self.bf16("text.out", self.bits("text_encoder_proj.weight"))
 
-    def talk(self) -> None:
-        cfg = need(self.ck.config, "backbone_config", "config.json")   # the fields of the same names beside it are unused
-        count = need(cfg, "num_hidden_layers", "backbone_config")
-        rope = inv_freq(need(cfg, "head_dim", "backbone_config"), need(cfg, "rope_theta", "backbone_config"), cfg.get("rope_scaling"))
-        self.f32("talk.rope", np.tile(rope, (count, 1)))
-        self.layers("talk", "backbone_model", count,
-                    {"norm1": "input_layernorm", "norm2": "post_attention_layernorm", "q_norm": "self_attn.q_norm",
-                     "k_norm": "self_attn.k_norm"}, 0.0, self.q8)
-        self.bf16("talk.table", self.bits("depth_decoder.model.embed_tokens.weight"))   # shared with the backbone
+    def decoder(self, out: str, source: str, config: str, norms: dict[str, str]) -> None:
+        cfg = need(self.ck.config, config, "config.json")
+        count = need(cfg, "num_hidden_layers", config)
+        rope = inv_freq(need(cfg, "head_dim", config), need(cfg, "rope_theta", config), cfg.get("rope_scaling"))
+        self.f32(out + ".rope", np.tile(rope, (count, 1)))
+        self.layers(out, source, count, norms, 0.0, self.q8)
+
+    def decoders(self) -> None:
+        norms = {"norm1": "input_layernorm", "norm2": "post_attention_layernorm"}
+        self.decoder("talk", "backbone_model", "backbone_config",
+                     {**norms, "q_norm": "self_attn.q_norm", "k_norm": "self_attn.k_norm"})
+        self.bf16("talk.table", self.bits("depth_decoder.model.embed_tokens.weight"))
         self.bf16("talk.head", self.bits("lm_head.weight")[[*range(CODES), END]])
 
-    def depth(self) -> None:
-        cfg = need(self.ck.config, "depth_decoder_config", "config.json")
-        count = need(cfg, "num_hidden_layers", "depth_decoder_config")
-        rope = inv_freq(need(cfg, "head_dim", "depth_decoder_config"), need(cfg, "rope_theta", "depth_decoder_config"),
-                        cfg.get("rope_scaling"))
-        self.f32("depth.rope", np.tile(rope, (count, 1)))
-        self.layers("depth", "depth_decoder.model", count, {"norm1": "input_layernorm", "norm2": "post_attention_layernorm"}, 0.0, self.q8)
+        self.decoder("depth", "depth_decoder.model", "depth_decoder_config", norms)
         self.bf16("depth.in", self.bits("depth_decoder.model.inputs_embeds_projector.weight"))
         self.bf16("depth.head", self.bits("depth_decoder.codebooks_head.weight").transpose(0, 2, 1)[:, :CODES])
 
@@ -174,15 +160,19 @@ class Mouth:
             book = self.codec(at + "embedding_sum") / np.maximum(self.codec(at + "cluster_usage"), 1e-5)[:, None]
             books.append(book @ self.codec(f"quantizer.{part}.output_proj.weight")[:, :, 0].T)
         if books[0].shape[0] != CODES:
-            raise S.ConvertError(f"{self.codec_file}: codebooks of {books[0].shape[0]} codes")
+            raise S.ConvertError(f"{self.audio.dir}: codebooks of {books[0].shape[0]} codes")
         self.f32("codec.table", np.concatenate(books))
         self.plain("codec.first", "pre_conv.conv")
+        self.codec_transformer()
+        self.upsample_blocks()
+
+    def codec_transformer(self) -> None:
         for name in ("in", "out"):
             self.f32(f"codec.{name}", self.codec(f"pre_transformer.{name}put_proj.weight"))
             self.f32(f"codec.{name}.bias", self.codec(f"pre_transformer.{name}put_proj.bias"))
 
-        count = 1 + max(int(k.split(".")[3]) for k in self.codec_head if k.startswith("decoder.pre_transformer.layers."))
-        cfg = json.loads((self.codec_file.parent / "config.json").read_text(encoding="utf-8"))["decoder_config"]
+        count = 1 + max(int(k.split(".")[3]) for k in self.audio.t if k.startswith("decoder.pre_transformer.layers."))
+        cfg = self.audio.config["decoder_config"]
         self.f32("codec.talk.rope", np.tile(inv_freq(need(cfg, "head_dim", "decoder_config"), cfg.get("rope_theta", 1e4)), (count, 1)))
         for i in range(count):
             at, to = f"pre_transformer.layers.{i}.", f"codec.talk.{i}."
@@ -194,6 +184,7 @@ class Mouth:
             self.f32(to + "norm2", self.codec(at + "post_attention_layernorm.weight"))
         self.f32("codec.talk.norm", self.codec("pre_transformer.norm.weight"))
 
+    def upsample_blocks(self) -> None:
         for i in range(2):
             at, to = f"upsample.{i}.", f"codec.refine.{i}."
             self.upsampler(to + "up", at + "0.conv")
@@ -225,9 +216,13 @@ class Mouth:
         """A voice file: {"text", "codes": [frames][16], "rms", "prompt"}: what a reference says, its codes, its level, and
         the instruction phrases are spoken by ("" for none)."""
         v = json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
-        codes = np.array(need(v, "codes", path))
-        if codes.ndim != 2 or codes.shape[1] != CODEBOOKS or codes.min() < 0 or codes.max() >= CODES:
-            raise S.ConvertError(f"{path}: codes are not [frames][{CODEBOOKS}] below {CODES}")
+        codes = need(v, "codes", path)
+        if not isinstance(codes, list) or not codes:
+            raise S.ConvertError(f"{path}: expected voice frames")
+        for frame in codes:
+            if not isinstance(frame, list) or len(frame) != CODEBOOKS or any(
+                    type(code) is not int or not 0 <= code < CODES for code in frame):
+                raise S.ConvertError(f"{path}: expected {CODEBOOKS} integer codes per frame in [0, {CODES})")
         rms = float(need(v, "rms", path))
         if not 0 < rms < 1:
             raise S.ConvertError(f"{path}: a level of {rms}")
@@ -236,7 +231,7 @@ class Mouth:
         self.w.add("speech.voice.prompt", "<bos>[S0]")
         self.w.add("speech.voice.text", need(v, "text", path))
         self.w.add("speech.voice.rms", rms, "f32")
-        self.f32("voice.codes", codes)
+        self.f32("voice.codes", np.asarray(codes))
 
     def tokenizer(self) -> dict:
         rows = self.ck.t["text_encoder.embed_tokens.weight"][3][0]
@@ -248,8 +243,7 @@ def build(breeze: str, voice: str) -> tuple[GGUFWriter, dict]:
     m = Mouth(breeze)
     m.w.add("general.architecture", "breeze")
     m.text()
-    m.talk()
-    m.depth()
+    m.decoders()
     m.sound()
     m.voice(voice)
     return m.w, m.tokenizer()

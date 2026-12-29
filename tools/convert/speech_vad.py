@@ -20,7 +20,8 @@ def build(path: str) -> GGUFWriter:
 
     def values(name: str) -> np.ndarray:
         t = head.get(name)
-        if t is None or t["dtype"] != "F32" or t["shape"] != SHAPES.get(name, t["shape"]):
+        shape = [SHAPES[name.replace(".bias", ".weight")][0]] if ".bias" in name else SHAPES[name]
+        if t is None or t["dtype"] != "F32" or t["shape"] != shape:
             raise S.ConvertError(f"{path}: no {name} as the engine runs it")
         a, b = t["data_offsets"]
         return np.fromfile(path, dtype="<f4", count=(b - a) // 4, offset=base + a).reshape(t["shape"])
