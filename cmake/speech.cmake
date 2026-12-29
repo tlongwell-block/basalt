@@ -24,13 +24,6 @@ if(BUILD_TESTING)
   target_link_libraries(speech_card_bytes_test PRIVATE speech warnings)
   basalt_cpu_test(NAME speech_card_bytes_test COMMAND speech_card_bytes_test)
   set_tests_properties(speech_card_bytes_test PROPERTIES TIMEOUT 60)
-  # the plain CPU network, the reference of the parity programs below
-  add_library(ear_cpu STATIC tests/speech/ear_cpu.cpp)
-  target_include_directories(ear_cpu PUBLIC tests/speech PRIVATE src/vision)
-  target_link_libraries(ear_cpu PUBLIC speech_host artifact vision_core PRIVATE warnings)
-  # it against the reference implementation's stages (needs the weights and tests/speech/ear_reference.py's output; run by hand)
-  add_executable(ear_cpu_parity tests/speech/ear_cpu_parity.cpp)
-  target_link_libraries(ear_cpu_parity PRIVATE ear_cpu warnings)
   # the speech detector against the original's probabilities (CPU; needs a speech pack and tests/speech/vad_reference.py's
   # output; run by hand)
   add_executable(vad_parity tests/speech/vad_parity.cpp)

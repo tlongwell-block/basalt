@@ -41,6 +41,7 @@ void network_stages(ear::Network& network, const Stream& stream, const std::stri
     const std::vector<float> pcm = read_raw<float>(dir + "pcm.f32");
     std::vector<float> rows;
     LogMel().run(pcm.data(), pcm.size(), rows);
+    report("mel", relative_error(rows, read_raw<float>(dir + "mel.f32")));
     const auto mel = pinned_array<float>(rows.size());
     std::copy(rows.begin(), rows.end(), mel.get());
     network.encode_mel(mel.get(), (int) (rows.size() / ear::kBands), stream.s);
