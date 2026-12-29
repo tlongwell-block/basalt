@@ -21,7 +21,9 @@ class Pipe:
         self.said = []
         self.heard = []
         self.hushed = threading.Event()
+        self.asked = threading.Event()
         self.hold = False
+        self.unheard = None         # a list keeps the ids of recordings to answer later
         self.fail = False
 
     def flush(self):
@@ -39,6 +41,10 @@ class Pipe:
             route(f"VOICE {key} {int(any(data))}")
         elif command == "HEAR":
             self.heard.append((len(data), args[1:]))
+            if self.unheard is not None:
+                self.unheard.append(key)
+                self.asked.set()
+                return
             route(f'HEARD {key} "How is the weather?"')
         elif command == "SAY":
             self.said.append(data.decode())
@@ -268,6 +274,26 @@ def test_only_forced_audio_cut_is_partial():
         voice.commit()
         voice.task.result(timeout=2)
         assert pipe.heard[-1] == (MAX_PCM, [])
+
+
+def test_speech_is_kept_when_more_follows_before_it_is_heard():
+    pipe, asked = Pipe(), []
+    pipe.unheard = []
+
+    def generate(history, *_):
+        asked.append([m["content"] for m in history if m["role"] == "user"])
+        yield SimpleNamespace(kind="content", text="Yes.")
+    with pipe.conversation(generate) as voice:
+        pcm = b"X" * (4 * FRAME) + bytes(8 * FRAME)
+        voice.append(pcm)
+        assert pipe.asked.wait(2)
+        pipe.asked.clear()
+        voice.append(pcm)
+        pipe.run.speech.route(f'HEARD {pipe.unheard[0]} "I want to go"')
+        assert pipe.asked.wait(2)
+        pipe.run.speech.route(f'HEARD {pipe.unheard[1]} "to Paris."')
+        voice.task.result(timeout=2)
+        assert asked == [["I want to go", "to Paris."]]
 
 
 def test_reply_goes_first_until_it_is_written():

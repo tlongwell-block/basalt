@@ -55,6 +55,8 @@ the main GPU, leaving about 5 GiB less for cached experts.
 Upgrade `GET /v1/realtime` over HTTP/1.1. Use the same authorization header
 as chat. Browser origins must be allowed. A second connection gets 409.
 Unavailable speech gets 404. Send JSON text messages up to 256 KiB.
+The server closes a connection that sends nothing for 60 seconds, and its
+conversation ends. With manual input, send any event or a ping before then.
 
 ## A turn
 
