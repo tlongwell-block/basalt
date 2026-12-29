@@ -49,12 +49,11 @@ void network_stages(ear::Network& network, const Stream& stream, const std::vect
     for (int i = 0; i < ear::kLayers; ++i) {
         network.encode_layers(i, i + 1, stream.s);
         stream.wait();
-        const std::string name = "layer." + std::to_string(i);
-        report(name, relative_error(down(network.stream_rows(), cells), read_raw<float>(dir + name + ".f32")));
+        const bool last = i + 1 == ear::kLayers;
+        const std::string name = last ? "encoder" : "layer." + std::to_string(i);
+        report(name, relative_error(down(last ? network.normed_rows() : network.stream_rows(), cells), read_raw<float>(dir + name + ".f32")));
     }
-    report("encoder", relative_error(down(network.normed_rows(), cells), read_raw<float>(dir + "encoder.f32")));
 
-    network.start_text(stream.s);
     const std::vector<int32_t> tokens = read_raw<int32_t>(dir + "tokens.i32");
     const auto token = pinned_array<int>(2);   // the one read, the one picked
     std::vector<float> logits;

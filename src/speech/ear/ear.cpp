@@ -81,7 +81,6 @@ void Ear::State::encode() {
     if (layer == 0) start_clip();
     const int end = std::min(layer + kSlice, ear::kLayers);
     network.encode_layers(layer, end, stream.s);
-    if (end == ear::kLayers) network.start_text(stream.s);
     stream.wait();
     layer = end;
 }
