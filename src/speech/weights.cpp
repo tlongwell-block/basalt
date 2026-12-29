@@ -46,13 +46,10 @@ void DeviceFree::operator()(void* p) const { (void) cudaFree(p); }
 void* device_zeros(size_t bytes) {
     void* p = nullptr;
     check_cuda(cudaMalloc(&p, bytes), "cannot reserve memory on the card");
-    cudaError_t e = cudaMemset(p, 0, bytes);
-    if (e == cudaSuccess) e = cudaStreamSynchronize(nullptr);   // it is used in other streams
-    if (e != cudaSuccess) {
-        (void) cudaFree(p);
-        check_cuda(e, "cannot clear memory on the card");
-    }
-    return p;
+    std::unique_ptr<void, DeviceFree> held(p);
+    check_cuda(cudaMemset(p, 0, bytes), "cannot clear memory on the card");
+    check_cuda(cudaStreamSynchronize(nullptr), "cannot clear memory on the card");   // it is used in other streams
+    return held.release();
 }
 
 const float* Matrix::f32() const {
