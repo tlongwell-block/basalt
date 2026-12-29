@@ -116,6 +116,9 @@ void text() {
     s = "\xe6\x98\x9f\xe3\x80\x82";
     append_transcript(s, "\xe7\xa3\x81");
     check(s == "\xe6\x98\x9f\xe3\x80\x82\xe7\xa3\x81", "but not in Chinese or Japanese", s);
+    s = "One.";
+    append_transcript(s, "\xe7\xa3\x81");
+    check(s == "One. \xe7\xa3\x81", "unless only one of them is", s);
     for (const auto& [from, to] : {std::pair<std::string, std::string>{"I was.", "I was"}, {"I was...", "I was..."}, {"I was?", "I was?"},
                                    {"\xe6\x98\x9f\xe3\x80\x82", "\xe6\x98\x9f"}, {"", ""}}) {
         s = from;
