@@ -74,7 +74,7 @@ struct Mouth::State {
 
     int voice_rows = 0, words = 0, limit = 0;
     std::string phrase;
-    bool speaking = false, retried = false;
+    bool speaking = false;
     float gain = 1.f;
     double energy = 0;
 
@@ -84,6 +84,7 @@ struct Mouth::State {
     void capture();
     void sample(const Matrix& m, const float* x, int codebook);
     void start();
+    bool step();
 };
 
 Mouth::State::State(const core::ModelFile& pack, uint64_t seed_)
@@ -236,6 +237,19 @@ void Mouth::State::start() {
     feed_text(ids, continues);
 }
 
+/// Runs a frame, whose sound is then in `output`; false when the phrase ends instead.
+bool Mouth::State::step() {
+    std::string err;
+    if (!frame.launch(stream.s, err)) throw_runtime("speech: %s", err.c_str());
+    stream.wait();
+    Clock& now = clock_in[0];
+    now.draws += kCodebooks;
+    if (output[0].codes[0] == kEnd) return false;
+    ++now.pos;
+    ++now.frame;
+    return true;
+}
+
 Mouth::Mouth(const core::ModelFile& pack, uint64_t seed) : s_(std::make_unique<State>(pack, seed)) {}
 Mouth::~Mouth() = default;
 
@@ -243,7 +257,6 @@ void Mouth::begin(std::string_view phrase) {
     if (words_in(phrase) == 0) throw_invalid("speech: an empty phrase");
     if (s_->speaking) reset();
     s_->phrase = phrase;
-    s_->retried = false;
     s_->gain = 1.f;
     s_->energy = 0;
     s_->start();
@@ -258,40 +271,33 @@ void Mouth::reset() {
 
 bool Mouth::next(Pcm& pcm) {
     State& s = *s_;
-    Clock& now = s.clock_in[0];
-    const Output& o = s.output[0];
+    const Clock& now = s.clock_in[0];
     if (!s.speaking) return false;
-    for (;;) {
-        if (now.frame == s.limit) {   // the phrase ran on: nothing should follow from it
-            reset();
-            return false;
-        }
-        std::string err;
-        if (!s.frame.launch(s.stream.s, err)) throw_runtime("speech: %s", err.c_str());
-        s.stream.wait();
-        now.draws += kCodebooks;
-        if (o.codes[0] != kEnd) break;
-        if (now.frame > 0) {
-            s.speaking = false;
-            return false;
-        }
+    if (now.frame == s.limit) {   // the phrase ran on: nothing should follow from it
+        reset();
+        return false;
+    }
+    if (!s.step()) {
+        s.speaking = false;
+        if (now.frame > 0) return false;
         // the model said nothing: once more, from the reference voice
         reset();
-        if (s.retried) throw_runtime("speech: no sound for a phrase");
-        s.retried = true;
         s.start();
+        if (!s.step()) {
+            reset();
+            throw_runtime("speech: no sound for a phrase");
+        }
         s.speaking = true;
     }
-    ++now.pos;
-    ++now.frame;
+    const auto& sound = s.output[0].pcm;
     float peak = 1e-9f;
-    for (const float v : o.pcm) {
+    for (const float v : sound) {
         peak = std::max(peak, std::fabs(v));
         s.energy += (double) v * v;
     }
     const float level = (float) std::sqrt(s.energy / ((double) now.frame * kFrame));
     s.gain = std::min({s.gain, kPeak / peak, s.loudest / std::max(level, 1e-9f)});
-    for (int i = 0; i < kFrame; ++i) pcm[i] = (int16_t) std::lrint(o.pcm[i] * s.gain * 32767.f);
+    for (int i = 0; i < kFrame; ++i) pcm[i] = (int16_t) std::lrint(sound[i] * s.gain * 32767.f);
     return true;
 }
 
