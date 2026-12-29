@@ -169,7 +169,7 @@ void Worker::State::hush(const std::string& id) {
             const bool heard = tasks == &hears, active = t == tasks->begin();
             tasks->erase(t);
             if (heard) {
-                if (active && std::exchange(hearing, false)) ear.reset();
+                if (active) hearing = false;
                 reply("HEARD", id, "\"\"");
             } else {
                 if (active) saying = false;

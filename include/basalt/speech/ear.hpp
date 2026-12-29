@@ -26,8 +26,6 @@ public:
     bool next();
     /// What has been heard, once next() has returned false.
     const std::string& text() const;
-    /// Drops the recording.
-    void reset();
 
 private:
     struct State;

@@ -74,6 +74,7 @@ void clips() {
               cut[2].begin == 1024000 && cut[2].end == pcm.size(), "a long recording is cut where it is quiet");
     const std::vector<ClipRange> whole = split_recording(pcm.data(), kLongestClip);
     check(whole.size() == 1 && whole[0].end == kLongestClip, "a recording of the longest clip stays whole");
+    check(split_recording(nullptr, 0).empty(), "an empty recording has no clips");
     check(token_limit(0) == 25 && token_limit(16000) == 50 && token_limit(kLongestClip) == 900, "the token limit grows with the clip");
 }
 

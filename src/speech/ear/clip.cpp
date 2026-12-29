@@ -25,7 +25,7 @@ std::vector<ClipRange> split_recording(const float* pcm, size_t samples) {
         clips.push_back({begin, cut});
         begin = cut;
     }
-    clips.push_back({begin, samples});
+    if (begin < samples) clips.push_back({begin, samples});
     return clips;
 }
 

@@ -102,8 +102,6 @@ Network::Network(const Weights& weights, int frames, int positions)
     wide_ = device_array<float>(std::max({map, (size_t) max_rows_ * 2 * kFfn, (size_t) kVocab}));
     narrow_ = device_array<float>(std::max({map, (size_t) max_rows_ * kFfn, (size_t) kTextFfn}));
     still_ = device_array<float>(kHeadDim / 2);
-    prompt_ = device_array<int>(kPrompt);
-    token_ = device_array<int>(1);
 }
 
 void Network::add(const Dense& d, const float* from, const float* next, int T, int width, void* stream) {
@@ -166,7 +164,7 @@ void Network::start_text(void* stream) {
     }
 }
 
-void Network::decode(const int* id, int position, void* stream) {
+void Network::read_token(const int* token, int position, void* stream) {
     if (position < 0 || position >= positions_) throw_invalid("speech: position %d of a text of at most %d", position, positions_);
     const HeadShape own{.heads = kHeads, .kv_heads = kTextKvHeads, .head_dim = kHeadDim, .cells = positions_, .window = positions_};
     // the encoder's rows are positions a text row sees all of; its queries alone are normed, as rows without keys
@@ -174,7 +172,7 @@ void Network::decode(const int* id, int position, void* stream) {
     const HeadShape queries{.heads = kHeads, .kv_heads = 0, .head_dim = kHeadDim, .cells = max_rows_};
     const float* rope = vector("dec.rope", kHeadDim / 2);
     float *a = wide_.get(), *b = narrow_.get();
-    sum_rows(embedding_.bf16(), id, 1, 0, kTextWidth, x_.get(), stream);
+    sum_rows(embedding_.bf16(), token, 1, 0, kTextWidth, x_.get(), stream);
     kernels::rms_norm_rows(x_.get(), decoder_.front().self.norm, y_.get(), 1, kTextWidth, kNormEps, stream);
     for (int i = 0; i < kTextLayers; ++i) {
         const DecoderLayer& l = decoder_[i];
@@ -190,10 +188,13 @@ void Network::decode(const int* id, int position, void* stream) {
 
         feed_forward(l.ff, i + 1 < kTextLayers ? decoder_[i + 1].self.norm : vector("dec.norm", kTextWidth), 1, kTextWidth, kTextFfn, stream);
     }
-    product(embedding_, y_.get(), a, 1, stream);
+}
+
+void Network::pick_token(int* token, void* stream) {
+    product(embedding_, y_.get(), wide_.get(), 1, stream);
     kernels::SamplerParams likeliest;
     likeliest.greedy = true;
-    kernels::sample_tokens(a, 1, kVocab, nullptr, 0, likeliest, token_.get(), stream);
+    kernels::sample_tokens(wide_.get(), 1, kVocab, nullptr, 0, likeliest, token, stream);
 }
 
 }  // namespace basalt::speech::ear

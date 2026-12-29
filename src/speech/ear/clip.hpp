@@ -16,7 +16,7 @@ struct ClipRange {
 };
 
 /// Cuts a recording of `samples` samples into clips of at most kLongestClip, each cut at the quietest tenth of a second
-/// of the five seconds before the limit.
+/// of the five seconds before the limit. An empty one has none.
 std::vector<ClipRange> split_recording(const float* pcm, size_t samples);
 
 /// The most tokens a clip of `samples` samples may give: more than anyone says, few enough to end a repetition.

@@ -58,17 +58,17 @@ void network_stages(ear::Network& network, const Stream& stream, const std::stri
 
     network.start_text(stream.s);
     const std::vector<int32_t> tokens = read_raw<int32_t>(dir + "tokens.i32");
+    const auto token = pinned_array<int>(2);   // the one read, the one picked
     std::vector<float> logits;
     for (size_t i = 0; i < tokens.size(); ++i) {
-        check_cuda(cudaMemcpy(network.prompt(), &tokens[i], sizeof(int), cudaMemcpyHostToDevice), "copy");
-        network.decode(network.prompt(), (int) i, stream.s);
+        token[0] = tokens[i];
+        network.read_token(&token[0], (int) i, stream.s);
+        network.pick_token(&token[1], stream.s);
         stream.wait();
         const std::vector<float> row = down(network.logits(), ear::kVocab);
         logits.insert(logits.end(), row.begin(), row.end());
-        int said = -1;
-        check_cuda(cudaMemcpy(&said, network.token(), sizeof said, cudaMemcpyDeviceToHost), "copy");
-        if (i + 1 < kPrompt || i + 1 == tokens.size() || said == tokens[i + 1]) continue;
-        std::printf("  token %zu is %d, not %d   <-- WRONG\n", i + 1 - kPrompt, said, tokens[i + 1]);
+        if (i + 1 < kPrompt || i + 1 == tokens.size() || token[1] == tokens[i + 1]) continue;
+        std::printf("  token %zu is %d, not %d   <-- WRONG\n", i + 1 - kPrompt, token[1], tokens[i + 1]);
         ++bad;
     }
     report("logits", relative_error(logits, read_raw<float>(dir + "logits.f32")));
