@@ -20,6 +20,8 @@ SHARED_HEAD_MIN = 1024
 class EngineSlots:
     """ProcessEngine's slot bookkeeping around a batched run."""
 
+    first = None  # cancellation event of the request with prompt priority
+
     @staticmethod
     def _check_bdone(slot: int, f: list[str], received: int, cancelled: bool, stop_sent: bool) -> None:
         if cancelled:
