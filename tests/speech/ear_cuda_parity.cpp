@@ -2,9 +2,9 @@
 //
 //   ear_cuda_parity <speech pack> <reference dir>...
 //
-// Each directory is one clip's from tests/speech/ear_reference.py. First the network alone, stage by
-// stage on the reference's tokens: the relative L2 error of each stage, and that the likeliest token is the reference's. Then
-// the clip as a recording through Ear: its text must be the reference's; the time from begin() to the text is printed.
+// Each directory is one clip's from tests/speech/ear_reference.py. First the log-mel rows and the network stage by stage, on
+// the reference's tokens: the relative L2 error of each, and that the likeliest token is the reference's. Then the clip as a
+// recording through Ear: its text must be the reference's; the time from begin() to the text is printed.
 // Exits 1 when an error is above the gate, or a token or a text differs.
 #include <cstdio>
 #include <string>
@@ -12,6 +12,7 @@
 #include "basalt/core/model_file.hpp"
 #include "basalt/platform/clock.hpp"
 #include "basalt/speech/ear.hpp"
+#include "clip.hpp"
 #include "log_mel.hpp"
 #include "network.hpp"
 #include "reference_files.hpp"
@@ -22,7 +23,7 @@ using namespace basalt::speech;
 namespace {
 
 constexpr double kGate = 2e-3;       // keys and values are kept in half precision
-constexpr size_t kPrompt = 6;
+constexpr size_t kPrompt = 6;        // the tokens before the first one picked
 
 int bad = 0;
 void report(const std::string& stage, double error) {
@@ -97,7 +98,7 @@ int main(int argc, char** argv) try {
     basalt::core::ModelFile pack;
     if (std::string err; !pack.open(argv[1], err)) throw std::runtime_error(err);
     const Weights weights(pack.range("ear/gguf"));
-    ear::Network network(weights, 3500, 64 + 900);
+    ear::Network network(weights, (int) (kLongestClip / LogMel::kHop), (int) kPrompt + token_limit(kLongestClip));
     const Stream stream;
     Ear ear(pack);
     for (int a = 2; a < argc; ++a) {
