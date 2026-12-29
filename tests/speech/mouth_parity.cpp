@@ -8,7 +8,6 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
-#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <string>
@@ -16,6 +15,7 @@
 
 #include "../../src/speech/mouth/network.hpp"
 #include "../../src/speech/mouth/phrase.hpp"
+#include "basalt/platform/clock.hpp"
 #include "basalt/speech/mouth.hpp"
 #include "kernel_rows.hpp"
 #include "reference_files.hpp"
