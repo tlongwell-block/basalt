@@ -8,7 +8,8 @@ target_include_directories(speech_host PUBLIC include src/speech/ear)
 target_link_libraries(speech_host PUBLIC tokenizer model_file PRIVATE json warnings)
 add_library(speech STATIC src/speech/kernels.cu src/speech/ear/ear_kernels.cu src/speech/weights.cpp
             src/speech/ear/ear.cpp src/speech/ear/network.cpp
-            src/speech/mouth/codec.cpp src/speech/mouth/mouth.cpp src/speech/mouth/phrase.cpp src/speech/mouth/stack.cpp
+            src/speech/mouth/codec.cpp src/speech/mouth/mouth.cpp src/speech/mouth/network.cpp
+            src/speech/mouth/phrase.cpp src/speech/mouth/stack.cpp
             src/speech/worker.cpp)
 target_compile_options(speech PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--extended-lambda>)
 target_include_directories(speech PUBLIC include PRIVATE ${_gpu_include_directories})
@@ -55,6 +56,6 @@ if(BUILD_TESTING)
   # the text-to-speech model's stages against its original code (needs a speech pack and tests/speech/mouth_reference.py's
   # output; run by hand)
   add_executable(mouth_parity tests/speech/mouth_parity.cpp)
-  target_include_directories(mouth_parity PRIVATE ${_gpu_include_directories})
+  target_include_directories(mouth_parity PRIVATE src/speech ${_gpu_include_directories})
   target_link_libraries(mouth_parity PRIVATE speech warnings ${_gpu_runtime_target})
 endif()

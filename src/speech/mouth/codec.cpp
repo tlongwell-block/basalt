@@ -47,28 +47,25 @@ Codec::Codec(const Weights& weights) : talk_(weights, "codec.talk", {.rows = 1, 
     int T = 1, cols = out_.w->rows;
     for (int i = 0; weights.find("codec.refine." + std::to_string(i) + ".up"); ++i) {
         const std::string at = "codec.refine." + std::to_string(i) + ".";
-        Refine r{linear(at + "up"), linear(at + "depthwise"), linear(at + "norm"), linear(at + "wide"), linear(at + "narrow"), {}, 0};
-        T *= r.up.w->rows / cols;
-        r.T = T;
-        r.ring = ring(6, T, cols);
-        fit(widest, T, r.wide.w->rows);
-        refine_.push_back(r);
+        const Linear up = linear(at + "up"), wide = linear(at + "wide");
+        T *= up.w->rows / cols;
+        fit(widest, T, wide.w->rows);
+        refine_.push_back({up, linear(at + "depthwise"), linear(at + "norm"), wide, linear(at + "narrow"), ring(6, T, cols), T});
     }
     spread_ = conv("codec.spread", cols, T, 1);
     cols = spread_.w->rows;
     fit(most, T, cols);
     for (int i = 0; weights.find("codec.block." + std::to_string(i) + ".up"); ++i) {
         const std::string at = "codec.block." + std::to_string(i) + ".";
-        Block b{snake(at + "act"), conv(at + "up", cols, T, 1), 0, cols / 2, {}};
-        cols = b.cols;
-        T *= b.up.w->rows / cols;
-        b.T = T;
-        int dilation = 1;
-        for (int u = 0; u < 3; ++u, dilation *= 3) {
-            const std::string unit = at + std::to_string(u) + ".";
+        const Conv up = conv(at + "up", cols, T, 1);
+        cols /= 2;
+        T *= up.w->rows / cols;
+        fit(most, T, cols);
+        Block b{snake(at + "act"), up, T, cols, {}};
+        for (const int dilation : {1, 3, 9}) {
+            const std::string unit = at + std::to_string(b.units.size()) + ".";
             b.units.push_back({snake(unit + "act1"), snake(unit + "act2"), conv(unit + "conv", cols, T, dilation), linear(unit + "mix")});
         }
-        fit(most, T, cols);
         blocks_.push_back(std::move(b));
     }
     if (T != kSamples) throw_runtime("speech: the codec gives %d samples a frame, not %d", T, kSamples);

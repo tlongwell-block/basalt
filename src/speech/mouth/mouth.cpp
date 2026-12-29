@@ -6,44 +6,33 @@
 // from frame to frame are read on the card.
 #include "basalt/speech/mouth.hpp"
 
-#include <cuda_runtime.h>
-
 #include <algorithm>
 #include <cmath>
+#include <iterator>
+#include <sstream>
 #include <string>
 #include <vector>
 
 #include "basalt/core/graph.hpp"
-#include "basalt/kernels/bf16_bits.hpp"
 #include "basalt/kernels/sampler.hpp"
 #include "basalt/throw.hpp"
-#include "codec.hpp"
+#include "network.hpp"
 #include "phrase.hpp"
-#include "stack.hpp"
-#include "../stream.hpp"
 
 namespace basalt::speech {
 namespace {
 
+using mouth::Network;
+
 constexpr int kCodebooks = Codec::kCodebooks;
-constexpr int kEnd = Codec::kCodes;        // the first codebook's code that ends the phrase
-constexpr int kTextRows = 256;             // the most tokens a phrase has
-constexpr int kContext = 2048;             // the backbone's positions
 constexpr int kContextWords = 100;         // spoken words after which the voice returns to the reference: it drifts
-constexpr float kTextScale = 34.f;         // the text encoder's input scale, sqrt(1152) as BF16
 constexpr float kTemperature = 0.9f;
 constexpr int kTopK = 50;
 constexpr float kPeak = 0.9f, kLouder = 1.4125f;   // the loudest sample; the most a phrase may exceed the voice (3 dB)
 
 int words_in(std::string_view text) {
-    int words = 0;
-    bool inside = false;
-    for (const char c : text) {
-        const bool space = c == ' ' || c == '\n' || c == '\t' || c == '\r';
-        words += !space && !inside;
-        inside = !space;
-    }
-    return words;
+    std::istringstream words{std::string(text)};
+    return (int) std::distance(std::istream_iterator<std::string>(words), {});
 }
 
 /// What a frame's graph reads: the backbone's next position, the phrase's frame, the sampler's draws so far.
@@ -53,20 +42,16 @@ struct Output { int codes[kCodebooks]; float pcm[Mouth::kFrame]; };
 }  // namespace
 
 struct Mouth::State {
-    Weights w;
+    Weights weights;
+    Network network;
     PhraseTokenizer tokenize;
-    Stack text, talk, depth;
-    Codec codec;
-    const Matrix &text_table, &text_out, &audio_table, &head, &depth_in, &depth_heads;
-    int audio_codes;            // the entries a codebook has in audio_table
     std::string prompt;         // what stands before every phrase
     float loudest = 0.f;        // the most a phrase's level may be
     uint64_t seed;
 
-    DeviceArray<float> rows, out, hidden, near, logits, pcm;
-    DeviceArray<int> codes, zeros;
+    DeviceArray<float> rows, out, hidden, pcm;   // the backbone's rows in and out, its last output; the sound
+    DeviceArray<int> codes;
     DeviceArray<Clock> clock;
-    PinnedArray<float> text_in;
     PinnedArray<Clock> clock_in;
     PinnedArray<Output> output;
     Stream stream;              // after the memory its work uses, so it drains before that is freed
@@ -79,102 +64,73 @@ struct Mouth::State {
     double energy = 0;
 
     State(const core::ModelFile& pack, uint64_t seed_);
-    void feed(int n);
+    void feed_voice();
     void feed_text(const std::vector<int32_t>& ids, bool continues);
+    void feed(int n);
     void capture();
-    void sample(const Matrix& m, const float* x, int codebook);
+    void sample(const float* logits, int n, int codebook);
     void start();
     bool step();
 };
 
 Mouth::State::State(const core::ModelFile& pack, uint64_t seed_)
-    : w(pack.range("mouth/gguf"), kMouthOnHost), tokenize(pack),
-      text(w, "text", {.rows = kTextRows, .cells = kTextRows, .eps = 1e-6f, .gelu = true}),
-      talk(w, "talk", {.rows = kTextRows + 1, .cells = kContext, .window = kContext, .eps = 1e-6f}),
-      depth(w, "depth", {.rows = 2, .cells = kCodebooks, .window = kCodebooks}),
-      codec(w),
-      text_table(w.at("text.table")), text_out(w.at("text.out")), audio_table(w.at("talk.table")), head(w.at("talk.head")),
-      depth_in(w.at("depth.in")), depth_heads(w.at("depth.head")), audio_codes(audio_table.rows / kCodebooks), seed(seed_) {
-    if (head.rows != kEnd + 1 || depth_heads.rows != (kCodebooks - 1) * Codec::kCodes || text_table.cols != text.width() ||
-        text_out.rows != talk.width() || audio_table.cols != talk.width() || depth_in.cols != talk.width() ||
-        depth_in.rows != depth.width())
-        throw_runtime("speech: the shapes of the pack's text-to-speech model do not fit each other");
-    const int width = talk.width();
-    rows = device_array<float>((size_t) (kTextRows + 1) * width);
-    out = device_array<float>((size_t) (kTextRows + 1) * width);
-    hidden = device_array<float>(width);
-    near = device_array<float>(2 * (size_t) width);
-    logits = device_array<float>(kEnd + 1);
-    pcm = device_array<float>(kFrame);
-    codes = device_array<int>(kCodebooks);
-    zeros = device_array<int>(kCodebooks);
-    clock = device_array<Clock>(1);
-    text_in = pinned_array<float>((size_t) kTextRows * text.width());
-    clock_in = pinned_array<Clock>(1);
-    output = pinned_array<Output>(1);
+    : weights(pack.range("mouth/gguf"), kMouthOnHost), network(weights), tokenize(pack), seed(seed_),
+      rows(device_array<float>((size_t) (Network::kTextRows + 1) * network.width())),
+      out(device_array<float>((size_t) (Network::kTextRows + 1) * network.width())),
+      hidden(device_array<float>(network.width())), pcm(device_array<float>(kFrame)), codes(device_array<int>(kCodebooks)),
+      clock(device_array<Clock>(1)), clock_in(pinned_array<Clock>(1)), output(pinned_array<Output>(1)) {
+    feed_voice();
+    capture();
+}
 
+/// The reference voice: its words, then its sound, which ends as a phrase does.
+void Mouth::State::feed_voice() {
     const auto meta = [&](const char* key) -> const MetaValue& {
-        const MetaValue* v = w.file().get(key);
+        const MetaValue* v = weights.file().get(key);
         if (!v) throw_runtime("speech: the pack has no %s", key);
         return *v;
     };
     prompt = meta("speech.prompt").s;
     loudest = (float) meta("speech.voice.rms").num() * kLouder;
-
-    // the voice: the reference's words, then its sound, which ends as a phrase does
     feed_text(tokenize(meta("speech.voice.prompt").s, meta("speech.voice.text").s), false);
-    const Matrix& voice = w.at("voice.codes");
-    if (voice.cols != kCodebooks) throw_runtime("speech: the voice has %d codes a frame", voice.cols);
-    for (int f = 0; f <= voice.rows; ++f) {
-        if (f < voice.rows) {
-            int row[kCodebooks];
-            for (int g = 0; g < kCodebooks; ++g) {
-                row[g] = (int) voice.f32()[(size_t) f * kCodebooks + g];
-                if (row[g] < 0 || row[g] >= Codec::kCodes) throw_runtime("speech: the voice has a code %d", row[g]);
-            }
-            check_cuda(cudaMemcpy(codes.get(), row, sizeof row, cudaMemcpyHostToDevice), "cannot copy the voice");
-        }
-        sum_rows(audio_table.bf16(), f < voice.rows ? codes.get() : zeros.get(), kCodebooks, audio_codes, width, rows.get(), stream.s);
-        feed(1);
-        stream.wait();
-    }
-    voice_rows = clock_in[0].pos;
-    if (voice_rows > kContext / 2) throw_runtime("speech: the voice takes %d rows", voice_rows);
-    capture();
-}
 
-/// Runs the first n of `rows` through the backbone.
-void Mouth::State::feed(int n) {
-    const size_t bytes = (size_t) talk.width() * sizeof(float);
-    talk.run(rows.get(), out.get(), n, {clock_in[0].pos, nullptr}, stream.s);
-    check_cuda(cudaMemcpyAsync(hidden.get(), out.get() + (size_t) (n - 1) * talk.width(), bytes, cudaMemcpyDeviceToDevice, stream.s),
-               "cannot copy a row");
-    clock_in[0].pos += n;
+    const Matrix& voice = weights.at("voice.codes");
+    if (voice.cols != kCodebooks) throw_runtime("speech: the voice has %d codes a frame", voice.cols);
+    for (int f = 0; f < voice.rows; ++f) {
+        int* row = output[0].codes;
+        for (int g = 0; g < kCodebooks; ++g) {
+            row[g] = (int) voice.f32()[(size_t) f * kCodebooks + g];
+            if (row[g] < 0 || row[g] >= Codec::kCodes) throw_runtime("speech: the voice has a code %d", row[g]);
+        }
+        copy(codes.get(), row, kCodebooks, stream.s);
+        network.embed(codes.get(), rows.get(), stream.s);
+        feed(1);
+    }
+    network.embed(nullptr, rows.get(), stream.s);
+    feed(1);
+    voice_rows = clock_in[0].pos;
+    if (voice_rows > Network::kContext / 2) throw_runtime("speech: the voice takes %d rows", voice_rows);
 }
 
 /// Runs a text through its encoder and the backbone; `continues`: after the end of the phrase before it.
 void Mouth::State::feed_text(const std::vector<int32_t>& ids, bool continues) {
-    if (ids.size() > (size_t) kTextRows) throw_invalid("speech: a phrase of %zu tokens, the most is %d", ids.size(), kTextRows);
-    const int n = (int) ids.size(), width = text.width();
-    const uint16_t* table = text_table.bf16();
-    for (int i = 0; i < n; ++i) {
-        if (ids[i] < 0 || ids[i] >= text_table.rows) throw_invalid("speech: token %d is outside the text encoder's table", ids[i]);
-        for (int c = 0; c < width; ++c)
-            text_in[(size_t) i * width + c] = ::basalt::kernels::f32_from_bf16(table[(size_t) ids[i] * width + c]) * kTextScale;
-    }
-    // `rows` is free until the encoder is done with its input
-    check_cuda(cudaMemcpyAsync(rows.get(), text_in.get(), (size_t) n * width * sizeof(float), cudaMemcpyHostToDevice, stream.s),
-               "cannot copy a phrase");
-    text.run(rows.get(), out.get(), n, {}, stream.s);
-    if (continues) sum_rows(audio_table.bf16(), zeros.get(), kCodebooks, audio_codes, talk.width(), rows.get(), stream.s);
-    product(text_out, out.get(), rows.get() + (continues ? talk.width() : 0), n, stream.s);
-    feed(n + continues);
-    stream.wait();
+    if (continues) network.embed(nullptr, rows.get(), stream.s);
+    network.read(ids, rows.get() + (continues ? network.width() : 0), stream.s);
+    feed((int) ids.size() + continues);
 }
 
-/// codes[codebook] = a draw from the logits m . x.
-void Mouth::State::sample(const Matrix& m, const float* x, int codebook) {
-    product(m, x, logits.get(), 1, stream.s);
+/// Runs the first n of `rows` through the backbone and waits for it.
+void Mouth::State::feed(int n) {
+    int& pos = clock_in[0].pos;
+    const size_t width = (size_t) network.width();
+    network.talk(rows.get(), out.get(), n, {pos}, stream.s);
+    copy(hidden.get(), out.get() + (n - 1) * width, width, stream.s);
+    stream.wait();
+    pos += n;
+}
+
+/// codes[codebook] = a draw from n logits.
+void Mouth::State::sample(const float* logits, int n, int codebook) {
     kernels::SamplerParams p;
     p.top_k = kTopK;
     p.top_p = 1.f;
@@ -182,41 +138,24 @@ void Mouth::State::sample(const Matrix& m, const float* x, int codebook) {
     p.seed = seed;
     p.counter = (uint64_t) codebook;
     p.row_offsets = &clock.get()->draws;
-    kernels::sample_tokens(logits.get(), 1, m.rows, nullptr, 0, p, codes.get() + codebook, stream.s);
+    kernels::sample_tokens(logits, 1, n, nullptr, 0, p, codes.get() + codebook, stream.s);
 }
 
 /// Records one frame's work.
 void Mouth::State::capture() {
     const cudaStream_t s = stream.s;
-    const int width = talk.width();
-    const size_t row = (size_t) width * sizeof(float);
-    Clock* now = clock.get();
-    const auto copy = [&](void* to, const void* from, size_t bytes, cudaMemcpyKind kind) {
-        check_cuda(cudaMemcpyAsync(to, from, bytes, kind, s), "cannot copy within a frame");
-    };
+    const Clock* now = clock.get();
     std::string err;
     if (!frame.begin(s, err)) throw_runtime("speech: %s", err.c_str());
-    copy(now, clock_in.get(), sizeof(Clock), cudaMemcpyHostToDevice);
-    sample(head, hidden.get(), 0);
-    copy(near.get(), hidden.get(), row, cudaMemcpyDeviceToDevice);
-    // the depth decoder's position 0 is the backbone's output, position i + 1 the code of codebook i
-    for (int i = 0; i + 1 < kCodebooks; ++i) {
-        const int T = i == 0 ? 2 : 1;
-        sum_rows(audio_table.bf16() + (size_t) i * audio_codes * width, codes.get() + i, 1, audio_codes, width,
-                 near.get() + (size_t) (T - 1) * width, s);
-        product(depth_in, near.get(), rows.get(), T, s);
-        depth.run(rows.get(), out.get(), T, {i + 2 - T, nullptr}, s);
-        Matrix m = depth_heads;
-        m.rows = Codec::kCodes;
-        m.data = m.bf16() + (size_t) i * m.rows * m.cols;
-        sample(m, out.get() + (size_t) (T - 1) * depth.width(), i + 1);
-    }
-    codec.run(codes.get(), &now->frame, pcm.get(), s);
-    copy(output[0].codes, codes.get(), sizeof(Output::codes), cudaMemcpyDeviceToHost);
-    copy(output[0].pcm, pcm.get(), sizeof(Output::pcm), cudaMemcpyDeviceToHost);
-    sum_rows(audio_table.bf16(), codes.get(), kCodebooks, audio_codes, width, rows.get(), s);
-    talk.run(rows.get(), out.get(), 1, {0, &now->pos}, s);
-    copy(hidden.get(), out.get(), row, cudaMemcpyDeviceToDevice);
+    copy(clock.get(), clock_in.get(), 1, s);
+    sample(network.first(hidden.get(), s), Network::kEnd + 1, 0);
+    for (int i = 0; i + 1 < kCodebooks; ++i) sample(network.next(hidden.get(), codes.get(), i, s), Codec::kCodes, i + 1);
+    network.codec.run(codes.get(), &now->frame, pcm.get(), s);
+    copy(output[0].codes, codes.get(), kCodebooks, s);
+    copy(output[0].pcm, pcm.get(), kFrame, s);
+    network.embed(codes.get(), rows.get(), s);
+    network.talk(rows.get(), out.get(), 1, {0, &now->pos}, s);
+    copy(hidden.get(), out.get(), network.width(), s);
     if (!frame.end(s, err)) throw_runtime("speech: %s", err.c_str());
 }
 
@@ -226,14 +165,14 @@ void Mouth::State::start() {
     Clock& now = clock_in[0];
     const int n = (int) ids.size(), count = words_in(phrase);
     limit = std::clamp(12 * n, 75, 384);
-    const bool continues = now.pos > voice_rows && words + count <= kContextWords && now.pos + 1 + n + limit <= kContext;
+    const bool continues = now.pos > voice_rows && words + count <= kContextWords && now.pos + 1 + n + limit <= Network::kContext;
     if (!continues) {
         now.pos = voice_rows;
         words = 0;
     }
     words += count;
     now.frame = 0;
-    codec.reset(stream.s);
+    network.codec.reset(stream.s);
     feed_text(ids, continues);
 }
 
@@ -244,7 +183,7 @@ bool Mouth::State::step() {
     stream.wait();
     Clock& now = clock_in[0];
     now.draws += kCodebooks;
-    if (output[0].codes[0] == kEnd) return false;
+    if (output[0].codes[0] == Network::kEnd) return false;
     ++now.pos;
     ++now.frame;
     return true;

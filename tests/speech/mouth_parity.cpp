@@ -1,6 +1,6 @@
 // tests/speech/mouth_parity.cpp - the text-to-speech model's stages against its original code, then its speed.
 //
-//   mouth_parity <speech.basalt> <reference dir> [--wav OUT.wav]
+//   mouth_parity <speech.basalt> <reference dir>
 //
 // The directory is tests/speech/mouth_reference.py's. Prints each stage's relative L2 error and exits 1 when one is above
 // its gate, a token differs, a code falls short of the reference's, the voice does not end where the reference ends it or a
@@ -8,21 +8,20 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
-#include <cstring>
-#include <fstream>
-#include <iterator>
+#include <string>
+#include <vector>
 
-#include "../../src/speech/mouth/codec.hpp"
+#include "../../src/speech/mouth/network.hpp"
 #include "../../src/speech/mouth/phrase.hpp"
-#include "../../src/speech/mouth/stack.hpp"
-#include "basalt/kernels/bf16_bits.hpp"
-#include "basalt/platform/clock.hpp"
 #include "basalt/speech/mouth.hpp"
+#include "kernel_rows.hpp"
 #include "reference_files.hpp"
 
 using namespace basalt;
 using namespace basalt::speech;
+using kernel_rows::down, kernel_rows::up;
 
 namespace {
 
@@ -40,24 +39,14 @@ void check(bool ok, const char* what) {
     if (!ok) std::printf("  %s   <-- WRONG\n", what);
 }
 
-DeviceArray<float> on_card(const float* x, size_t n) {
-    DeviceArray<float> d = device_array<float>(n);
-    check_cuda(cudaMemcpy(d.get(), x, n * sizeof(float), cudaMemcpyHostToDevice), "cannot copy an input");
-    return d;
-}
-
-std::vector<float> on_host(const float* x, size_t n) {
-    std::vector<float> h(n);
-    check_cuda(cudaMemcpy(h.data(), x, n * sizeof(float), cudaMemcpyDeviceToHost), "cannot copy a result");
-    return h;
-}
-
-/// The row of largest value in each of `rows` rows.
+/// The column of the largest value in each of `rows` rows.
 std::vector<int> best(const std::vector<float>& x, size_t rows) {
     std::vector<int> b(rows);
     const size_t cols = x.size() / rows;
-    for (size_t r = 0; r < rows; ++r)
-        b[r] = (int) (std::max_element(x.begin() + (ptrdiff_t) (r * cols), x.begin() + (ptrdiff_t) ((r + 1) * cols)) - x.begin()) - (int) (r * cols);
+    for (size_t r = 0; r < rows; ++r) {
+        const auto row = x.begin() + (ptrdiff_t) (r * cols);
+        b[r] = (int) (std::max_element(row, row + (ptrdiff_t) cols) - row);
+    }
     return b;
 }
 
@@ -80,166 +69,101 @@ void compare_picks(const char* name, const std::vector<float>& got, const std::v
                 rows, most, worst, gate, ok ? "" : "   <-- WRONG");
 }
 
-void write_wav(const std::string& path, const std::vector<int16_t>& pcm) {
-    std::ofstream f(path, std::ios::binary);
-    const auto word = [&](uint32_t v, int bytes) { f.write((const char*) &v, bytes); };
-    const uint32_t bytes = (uint32_t) (pcm.size() * 2);
-    f << "RIFF"; word(36 + bytes, 4); f << "WAVEfmt "; word(16, 4); word(1, 2); word(1, 2);
-    word(Mouth::kRate, 4); word(Mouth::kRate * 2, 4); word(2, 2); word(16, 2); f << "data"; word(bytes, 4);
-    f.write((const char*) pcm.data(), bytes);
+void append(std::vector<float>& to, const float* from, size_t n) {
+    const std::vector<float> x = down(from, n);
+    to.insert(to.end(), x.begin(), x.end());
 }
 
 /// Each part of the model alone, on the reference's inputs.
-void check_stages(const core::ModelFile& pack, const std::string& phrase) {
-    const Weights w(pack.range("mouth/gguf"), kMouthOnHost);
-    cudaStream_t s = nullptr;   // the plain copies below wait for it
-    check_cuda(cudaStreamCreate(&s), "cannot make a stream");
-    const Matrix &table = w.at("text.table"), &audio = w.at("talk.table"), &head = w.at("talk.head"), &text_out = w.at("text.out");
-    PhraseTokenizer tokenize(pack);
-    const std::string& prompt = w.file().get("speech.prompt")->s;
-    const std::vector<int32_t> ids = tokenize(prompt, phrase);
+void check_stages(const Weights& w, const std::vector<int32_t>& ids) {
+    const Stream stream;   // the plain copies wait for it
+    const cudaStream_t s = stream.s;
+    mouth::Network network(w);
+    const size_t width = (size_t) network.width(), n = ids.size();
 
-    Stack text(w, "text", {.rows = 256, .cells = 256, .eps = 1e-6f, .gelu = true});
-    const int width = audio.cols, n = (int) ids.size();
-    std::vector<float> x((size_t) n * text.width());
-    for (size_t i = 0; i < x.size(); ++i)
-        x[i] = kernels::f32_from_bf16(table.bf16()[(size_t) ids[i / text.width()] * text.width() + i % text.width()]) * 34.f;
-    DeviceArray<float> in = on_card(x.data(), x.size()), out = device_array<float>(x.size()), rows = device_array<float>((size_t) n * width);
-    text.run(in.get(), out.get(), n, {}, s);
-    product(text_out, out.get(), rows.get(), n, s);
-    compare("text", on_host(rows.get(), (size_t) n * width), 1e-2);
+    const DeviceArray<float> text = device_array<float>(n * width);
+    network.read(ids, text.get(), s);
+    stream.wait();
+    compare("text", down(text.get(), n * width), 1e-2);
 
     // the backbone in two reads, so the second finds the first's keys and values
     const std::vector<float> talk_in = read_raw<float>(g_dir + "in.f32"), talk_out = read_raw<float>(g_dir + "talk.f32");
-    const int T = (int) (talk_in.size() / width), first = std::min(T / 2, 256);
-    Stack talk(w, "talk", {.rows = 257, .cells = 2048, .window = 2048, .eps = 1e-6f});
-    std::vector<float> got;
-    for (int at = 0; at < T; at += first) {
-        const int t = std::min(first, T - at);
-        DeviceArray<float> part = on_card(talk_in.data() + (size_t) at * width, (size_t) t * width), y = device_array<float>((size_t) t * width);
-        talk.run(part.get(), y.get(), t, {at, nullptr}, s);
-        const std::vector<float> h = on_host(y.get(), (size_t) t * width);
-        got.insert(got.end(), h.begin(), h.end());
-    }
-    compare("talk", got, 2e-2);   // int8 weights
+    const int T = (int) (talk_in.size() / width), part = std::min(T / 2, mouth::Network::kTextRows);
+    const DeviceArray<float> rows = up(talk_in), out = device_array<float>(talk_in.size());
+    for (int at = 0; at < T; at += part)
+        network.talk(rows.get() + at * width, out.get() + at * width, std::min(part, T - at), {at}, s);
+    stream.wait();
+    compare("talk", down(out.get(), talk_in.size()), 2e-2);   // int8 weights
 
     const Matrix& voice = w.at("voice.codes");
-    const size_t frames = (size_t) voice.rows;
-    const std::vector<int> codes(voice.f32(), voice.f32() + frames * Codec::kCodebooks);
-    DeviceArray<int> on = device_array<int>(codes.size());
-    check_cuda(cudaMemcpy(on.get(), codes.data(), codes.size() * sizeof(int), cudaMemcpyHostToDevice), "cannot copy the codes");
+    const int frames = voice.rows;
+    const DeviceArray<int> codes = up(std::vector<int>(voice.f32(), voice.f32() + (size_t) frames * Codec::kCodebooks));
 
     // the voice's frames stand between its words and the empty frame before phrase 0: each is drawn from the row before
     // it, and its last row is where the voice ends
-    const int from = T - n - 1 - (int) frames - 1;
+    const int from = T - (int) n - 1 - frames - 1;
     if (from < 0) throw std::runtime_error("the reference is not of the pack's voice");
-    const auto drawn_from = [&](const std::vector<float>& rows_of) {
-        const auto at = rows_of.begin() + (ptrdiff_t) from * width;
-        std::vector<float> r(at, at + (ptrdiff_t) (frames + 1) * width);
-        r.insert(r.end(), rows_of.end() - width, rows_of.end());
-        return r;
-    };
-    const size_t picks = frames + 2;
-    const auto first_logits = [&](const std::vector<float>& rows_of) {
-        const DeviceArray<float> x_on = on_card(rows_of.data(), rows_of.size()), y = device_array<float>(picks * (size_t) head.rows);
-        product(head, x_on.get(), y.get(), (int) picks, s);
-        return on_host(y.get(), picks * (size_t) head.rows);
+    std::vector<int> drawn_from;
+    for (int r = from; r <= from + frames; ++r) drawn_from.push_back(r);
+    drawn_from.push_back(T - 1);
+    const auto first_logits = [&](const float* hidden) {
+        std::vector<float> logits;
+        for (const int r : drawn_from) {
+            const float* row = network.first(hidden + r * width, s);
+            stream.wait();
+            append(logits, row, mouth::Network::kEnd + 1);
+        }
+        return logits;
     };
     // from the reference's own rows, so each stage's error is its own; then from the int8 backbone's, as a frame is drawn
-    const std::vector<float> hidden = drawn_from(talk_out), want = read_raw<float>(g_dir + "head.f32");
-    compare("head", first_logits(hidden), 1e-3);
-    const std::vector<float> got_logits = first_logits(drawn_from(got));
-    compare_picks("first", got_logits, want, picks, 0.1f);
-    const std::vector<int> picked = best(got_logits, picks), right = best(want, picks);
+    const DeviceArray<float> hidden = up(talk_out);
+    const std::vector<float> want = read_raw<float>(g_dir + "head.f32");
+    compare("head", first_logits(hidden.get()), 1e-3);
+    const std::vector<float> got = first_logits(out.get());
+    const size_t picks = drawn_from.size();
+    compare_picks("first", got, want, picks, 0.1f);
+    const std::vector<int> picked = best(got, picks), right = best(want, picks);
     size_t missed = 0, early = 0;
     for (size_t r = 0; r < picks; ++r) {
-        missed += right[r] == Codec::kCodes && picked[r] != Codec::kCodes;
-        early += right[r] != Codec::kCodes && picked[r] == Codec::kCodes;
+        missed += right[r] == mouth::Network::kEnd && picked[r] != right[r];
+        early += right[r] != mouth::Network::kEnd && picked[r] == mouth::Network::kEnd;
     }
     std::printf("  end    missed %zu, early %zu\n", missed, early);
     check(missed == 0 && early == 0, "where a phrase ends");
-    check(right[frames] == Codec::kCodes, "the reference does not end this voice, so a missed end would not show");
+    check(right[(size_t) frames] == mouth::Network::kEnd, "the reference does not end this voice, so a missed end would not show");
 
-    const Matrix &depth_in = w.at("depth.in"), &depth_head = w.at("depth.head");
-    Stack depth(w, "depth", {.rows = 2, .cells = Codec::kCodebooks, .window = Codec::kCodebooks});
-    const int entries = audio.rows / Codec::kCodebooks;
-    std::vector<float> depth_got;
-    DeviceArray<float> near = device_array<float>(2 * (size_t) width), a = device_array<float>(2 * (size_t) depth.width()),
-                       b = device_array<float>(2 * (size_t) depth.width()), row = device_array<float>(Codec::kCodes);
-    for (size_t f = 0; f < frames; ++f) {
-        check_cuda(cudaMemcpy(near.get(), hidden.data() + f * (size_t) width, (size_t) width * sizeof(float), cudaMemcpyHostToDevice),
-                   "cannot copy a row");
+    std::vector<float> others, sound;
+    const DeviceArray<float> pcm = device_array<float>(Codec::kSamples);
+    for (int f = 0; f < frames; ++f) {
+        const int* frame = codes.get() + (size_t) f * Codec::kCodebooks;
         for (int i = 0; i + 1 < Codec::kCodebooks; ++i) {
-            const int t = i == 0 ? 2 : 1;
-            sum_rows(audio.bf16() + (size_t) i * entries * width, on.get() + f * Codec::kCodebooks + i, 1, entries, width,
-                     near.get() + (size_t) (t - 1) * width, s);
-            product(depth_in, near.get(), a.get(), t, s);
-            depth.run(a.get(), b.get(), t, {i + 2 - t, nullptr}, s);
-            Matrix m = depth_head;
-            m.rows = Codec::kCodes;
-            m.data = m.bf16() + (size_t) i * m.rows * m.cols;
-            product(m, b.get() + (size_t) (t - 1) * depth.width(), row.get(), 1, s);
-            const std::vector<float> h = on_host(row.get(), Codec::kCodes);
-            depth_got.insert(depth_got.end(), h.begin(), h.end());
+            const float* row = network.next(hidden.get() + (from + f) * width, frame, i, s);
+            stream.wait();
+            append(others, row, Codec::kCodes);
         }
+        const DeviceArray<int> step = up(std::vector<int>{f});
+        network.codec.run(frame, step.get(), pcm.get(), s);
+        stream.wait();
+        append(sound, pcm.get(), Codec::kSamples);
     }
-    compare("depth", depth_got, 3e-2);   // int8 weights
-    compare_picks("others", depth_got, read_raw<float>(g_dir + "depth.f32"), frames * (Codec::kCodebooks - 1), 0.2f);
-
-    Codec codec(w);
-    DeviceArray<int> step = device_array<int>(1);
-    DeviceArray<float> pcm = device_array<float>(Codec::kSamples);
-    std::vector<float> sound;
-    for (size_t f = 0; f < frames; ++f) {
-        const int now = (int) f;
-        check_cuda(cudaMemcpy(step.get(), &now, sizeof now, cudaMemcpyHostToDevice), "cannot copy a step");
-        codec.run(on.get() + f * Codec::kCodebooks, step.get(), pcm.get(), s);
-        const std::vector<float> h = on_host(pcm.get(), Codec::kSamples);
-        sound.insert(sound.end(), h.begin(), h.end());
-    }
+    compare("depth", others, 3e-2);   // int8 weights
+    compare_picks("others", others, read_raw<float>(g_dir + "depth.f32"), (size_t) frames * (Codec::kCodebooks - 1), 0.2f);
     compare("codec", sound, 1e-2);
-    (void) cudaStreamDestroy(s);
 }
 
-}  // namespace
-
-int main(int argc, char** argv) try {
-    std::string wav;
-    if (argc == 5 && std::strcmp(argv[3], "--wav") == 0) wav = argv[4];
-    else if (argc != 3) {
-        std::fprintf(stderr, "usage: mouth_parity <speech.basalt> <reference dir> [--wav OUT.wav]\n");
-        return 2;
-    }
-    g_dir = std::string(argv[2]) + "/";
-    core::ModelFile pack;
-    std::string err;
-    if (!pack.open(argv[1], err)) throw std::runtime_error(err);
-    std::string phrases[2];
-    PhraseTokenizer tokenize(pack);
-    const std::string prompt = GgufFile(pack.range("mouth/gguf").path, pack.range("mouth/gguf").offset, pack.range("mouth/gguf").bytes)
-                                   .get("speech.prompt")->s;
-    for (int i = 0; i < 2; ++i) {
-        const std::vector<char> text = read_raw<char>(g_dir + std::to_string(i) + ".txt");
-        phrases[i].assign(text.begin(), text.end());
-        check(tokenize(prompt, phrases[i]) == read_raw<int32_t>(g_dir + std::to_string(i) + ".i32"), "a phrase's tokens");
-    }
-    check_stages(pack, phrases[0]);
-
+/// Speaks a phrase a few times over and prints the time of a frame.
+void check_speed(const core::ModelFile& pack, const std::string& phrase) {
+    using Time = std::chrono::steady_clock;
     Mouth mouth(pack);
-    std::vector<int16_t> spoken;
+    Mouth::Pcm pcm;
     std::vector<double> ms;
     size_t free_before = 0, free_after = 0, total = 0;
     for (int round = 0; round < 4; ++round) {   // the first loads the kernels
         if (round == 1) (void) cudaMemGetInfo(&free_before, &total);
-        mouth.begin(phrases[0]);
-        Mouth::Pcm pcm;
+        mouth.begin(phrase);
         size_t frames = 0;
-        for (;; ++frames) {
-            const auto t0 = std::chrono::steady_clock::now();
-            if (!mouth.next(pcm)) break;
-            if (round > 0) ms.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
-            spoken.insert(spoken.end(), pcm.begin(), pcm.end());
-        }
+        for (auto start = Time::now(); mouth.next(pcm); start = Time::now(), ++frames)
+            if (round > 0) ms.push_back(std::chrono::duration<double, std::milli>(Time::now() - start).count());
         check(frames > 12, "a phrase of less than a second");
     }
     (void) cudaMemGetInfo(&free_after, &total);
@@ -248,7 +172,31 @@ int main(int argc, char** argv) try {
     if (!ms.empty())
         std::printf("  %zu frames of 80 ms: median %.2f ms, 99th percentile %.2f ms, most %.2f ms\n", ms.size(), ms[ms.size() / 2],
                     ms[ms.size() * 99 / 100], ms.back());
-    if (!wav.empty()) write_wav(wav, spoken);
+}
+
+}  // namespace
+
+int main(int argc, char** argv) try {
+    if (argc != 3) {
+        std::fprintf(stderr, "usage: mouth_parity <speech.basalt> <reference dir>\n");
+        return 2;
+    }
+    g_dir = std::string(argv[2]) + "/";
+    core::ModelFile pack;
+    std::string err;
+    if (!pack.open(argv[1], err)) throw std::runtime_error(err);
+    const Weights weights(pack.range("mouth/gguf"), kMouthOnHost);
+    PhraseTokenizer tokenize(pack);
+    std::string phrases[2];
+    std::vector<int32_t> ids[2];
+    for (int i = 0; i < 2; ++i) {
+        const std::vector<char> text = read_raw<char>(g_dir + std::to_string(i) + ".txt");
+        phrases[i].assign(text.begin(), text.end());
+        ids[i] = tokenize(weights.file().get("speech.prompt")->s, phrases[i]);
+        check(ids[i] == read_raw<int32_t>(g_dir + std::to_string(i) + ".i32"), "a phrase's tokens");
+    }
+    check_stages(weights, ids[0]);
+    check_speed(pack, phrases[0]);
     std::printf(g_bad ? "%d WRONG\n" : "all ok\n", g_bad);
     return g_bad != 0;
 } catch (const std::exception& e) {

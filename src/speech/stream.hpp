@@ -23,6 +23,12 @@ PinnedArray<T> pinned_array(size_t n) {
     return PinnedArray<T>((T*) p);
 }
 
+/// Copies n values, each side on the card or pinned, in the stream's order.
+template <class T>
+void copy(T* to, const T* from, size_t n, void* stream) {
+    check_cuda(cudaMemcpyAsync(to, from, n * sizeof(T), cudaMemcpyDefault, (cudaStream_t) stream), "cannot copy");
+}
+
 struct Stream {
     cudaStream_t s = nullptr;
     cudaEvent_t done = nullptr;
