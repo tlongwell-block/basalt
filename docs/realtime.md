@@ -1,9 +1,53 @@
 # Realtime voice
 
-Use the API listener of a running single-model server with speech enabled.
-One WebSocket owns the microphone and speaker. A connection holds no text
-slot between replies. Each reply competes for a slot through the chat router.
-The endpoint is a subset of the realtime protocol.
+The [Mistral 5 Nano](models/mistral5.md) server can transcribe speech and
+speak its replies alongside ordinary text requests. The WebSocket implements
+a subset of the realtime protocol.
+
+## Build a speech pack
+
+Keep the text model in its own pack. The [converter](../tools/convert/speech_pack.py)
+combines four local inputs into a second file. Start with the original
+checkpoints, including their configuration and tokenizer files.
+
+- `--breeze` takes the Breeze checkpoint directory. Keep the codec under
+  `audio_tokenizer/`, including its `config.json` and `model.safetensors`.
+- `--voice` takes a UTF-8 JSON file for a reference utterance. Supply its
+  transcript as `text`, its Breeze codec output as `codes` (one array of 16
+  integers from 0 through 2047 per frame), and its level as `rms` (strictly
+  between 0 and 1). An optional `prompt` string sets the speaking style.
+  The converter expects precomputed codes and cannot read a WAV directly.
+- `--transcribe` takes the Cohere Transcribe 2.0 Nano checkpoint directory
+  with the original BF16 weights. The converter ignores `fp8_scales.safetensors`.
+- `--vad` takes the 16 kHz detector weights. In the `silero-vad` 6.3 package
+  the file is `silero_vad/data/silero_vad_16k.safetensors`.
+
+From the repository root, substitute your paths and run the following.
+
+```sh
+uv run python tools/convert/speech_pack.py \
+  --breeze models/breeze --voice models/breeze/voice.json \
+  --transcribe models/transcribe --vad models/silero_vad_16k.safetensors \
+  --out models/speech.basalt
+```
+
+The converter prints the output path and size. Add `--force` to replace an
+existing pack. To change the voice, rebuild the pack with another voice file.
+
+## Serve and connect
+
+In a [single-model configuration](configuration/index.md), add
+`"speech": "/absolute/path/to/models/speech.basalt"` to the text model's
+entry. Leave `model` pointing to the text pack. Start the server with
+`bin/basalt serve --config basalt_config.json`. The engine loads speech on
+the main GPU, leaving about 5 GiB less for cached experts.
+
+- One voice session owns the microphone and speaker at a time. The socket
+  accepts spoken input only. Send typed messages to the regular chat API.
+- Each reply uses a normal text slot. The connection releases it between
+  replies. Allow five slots for four simultaneous text streams and a reply.
+- The engine cannot sleep while speech is loaded. Leave `idle-sleep` off.
+- Two-GPU operation with speech is untested.
 
 Upgrade `GET /v1/realtime` over HTTP/1.1. Use the same authorization header
 as chat. Browser origins must be allowed. A second connection gets 409.
