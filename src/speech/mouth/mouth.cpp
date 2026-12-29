@@ -87,7 +87,7 @@ struct Mouth::State {
 };
 
 Mouth::State::State(const core::ModelFile& pack, uint64_t seed_)
-    : w(pack.range("mouth/gguf"), {"text.table", "voice.codes"}), tokenize(pack),
+    : w(pack.range("mouth/gguf"), kMouthOnHost), tokenize(pack),
       text(w, "text", {.rows = kTextRows, .cells = kTextRows, .eps = 1e-6f, .gelu = true}),
       talk(w, "talk", {.rows = kTextRows + 1, .cells = kContext, .window = kContext, .eps = 1e-6f}),
       depth(w, "depth", {.rows = 2, .cells = kCodebooks, .window = kCodebooks}),

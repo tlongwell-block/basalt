@@ -19,6 +19,22 @@ constexpr uint32_t kF32 = 0, kQ8 = 8, kBf16 = 30;   // GGUF type ids
 
 size_t aligned(size_t n) { return (n + 255) & ~(size_t) 255; }
 
+bool stays(const TensorInfo& t, std::initializer_list<std::string_view> on_host) {
+    return std::find(on_host.begin(), on_host.end(), t.name) != on_host.end();
+}
+
+/// The bytes the tensors of `file` take on the card; throws when one lies outside its section of `section` bytes.
+size_t block_bytes(const GgufFile& file, uint64_t section, std::initializer_list<std::string_view> on_host) {
+    size_t bytes = 0;
+    for (const TensorInfo& t : file.tensors()) {
+        const uint64_t n = tensor_payload_bytes(t);
+        if (n == 0 || n > section || t.offset > section - n || file.data_start() + t.offset > section - n)
+            throw_runtime("speech: tensor %s lies outside its section", t.name.c_str());
+        if (!stays(t, on_host)) bytes += aligned(n);
+    }
+    return bytes;
+}
+
 }  // namespace
 
 void check_cuda(int status, const char* what) {
@@ -51,23 +67,16 @@ bool Matrix::q8() const { return type == kQ8; }
 
 Weights::Weights(const core::FileRange& gguf, std::initializer_list<std::string_view> on_host)
     : file_(gguf.path, gguf.offset, gguf.bytes) {
-    const auto stays = [&](const TensorInfo& t) { return std::find(on_host.begin(), on_host.end(), t.name) != on_host.end(); };
-    size_t bytes = 0, q8_bytes = 0;
-    for (const TensorInfo& t : file_.tensors()) {
-        const uint64_t n = tensor_payload_bytes(t);
-        if (n == 0 || n > gguf.bytes || t.offset > gguf.bytes - n || file_.data_start() + t.offset > gguf.bytes - n)
-            throw_runtime("speech: tensor %s lies outside its section", t.name.c_str());
-        if (stays(t)) continue;
-        bytes += aligned(n);
-        if (t.type == kQ8) q8_bytes = std::max<size_t>(q8_bytes, n);
-    }
-    block_ = device_array<uint8_t>(std::max<size_t>(bytes, 1));
-    const DeviceArray<uint8_t> blocks = device_array<uint8_t>(std::max<size_t>(q8_bytes, 1));   // a Q8_0 weight as stored
+    size_t q8_bytes = 1;
+    for (const TensorInfo& t : file_.tensors())
+        if (t.type == kQ8) q8_bytes = std::max<size_t>(q8_bytes, tensor_payload_bytes(t));
+    block_ = device_array<uint8_t>(std::max<size_t>(block_bytes(file_, gguf.bytes, on_host), 1));
+    const DeviceArray<uint8_t> blocks = device_array<uint8_t>(q8_bytes);   // a Q8_0 weight as stored
     uint8_t* next = block_.get();
     for (const TensorInfo& t : file_.tensors()) {
         Matrix m{file_.tensor_data(t), 0, (int) t.shape.at(0), t.type};
         m.rows = (int) (t.elements() / t.shape[0]);
-        if (!stays(t)) {
+        if (!stays(t, on_host)) {
             const size_t n = tensor_payload_bytes(t);
             check_cuda(cudaMemcpy(m.q8() ? blocks.get() : next, m.data, n, cudaMemcpyHostToDevice), "cannot copy weights to the card");
             if (m.q8()) kernels::wgemm::q8_planes(blocks.get(), m.rows, m.cols, next, nullptr);
@@ -76,6 +85,10 @@ Weights::Weights(const core::FileRange& gguf, std::initializer_list<std::string_
         }
         tensors_[t.name] = m;
     }
+}
+
+size_t Weights::card_bytes(const core::FileRange& gguf, std::initializer_list<std::string_view> on_host) {
+    return block_bytes(GgufFile(gguf.path, gguf.offset, gguf.bytes), gguf.bytes, on_host);
 }
 
 const Matrix* Weights::find(const std::string& name) const {

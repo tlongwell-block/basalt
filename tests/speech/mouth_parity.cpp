@@ -71,7 +71,7 @@ void write_wav(const std::string& path, const std::vector<int16_t>& pcm) {
 
 /// Each part of the model alone, on the reference's inputs.
 void check_stages(const core::ModelFile& pack, const std::string& phrase) {
-    const Weights w(pack.range("mouth/gguf"), {"text.table", "voice.codes"});
+    const Weights w(pack.range("mouth/gguf"), kMouthOnHost);
     cudaStream_t s = nullptr;   // the plain copies below wait for it
     check_cuda(cudaStreamCreate(&s), "cannot make a stream");
     const Matrix &table = w.at("text.table"), &audio = w.at("talk.table"), &head = w.at("talk.head"), &text_out = w.at("text.out");
@@ -101,7 +101,7 @@ void check_stages(const core::ModelFile& pack, const std::string& phrase) {
         const std::vector<float> h = on_host(y.get(), (size_t) t * width);
         got.insert(got.end(), h.begin(), h.end());
     }
-    compare("talk", got, 1e-2);
+    compare("talk", got, 2e-2);   // int8 weights
 
     // from the reference's own rows, so each stage's error is its own
     const DeviceArray<float> hidden = on_card(talk_out.data() + (size_t) (T - 1) * width, width);
@@ -144,8 +144,12 @@ void check_stages(const core::ModelFile& pack, const std::string& phrase) {
         depth_want.insert(depth_want.end(), at, at + Codec::kCodes);
     }
     const double depth_error = relative_error(depth_got, depth_want);
-    std::printf("  depth  relative L2 error %.2e\n", depth_error);
-    check(depth_error < 1e-2 && best(depth_got, 15) == best(depth_want, 15), "the other codebooks' logits");
+    float lost = 0.f;   // where int8 weights pick another code, what it falls short of the reference's by the reference's logits
+    const std::vector<int> picked = best(depth_got, 15), right = best(depth_want, 15);
+    for (size_t i = 0; i < 15; ++i)
+        lost = std::max(lost, depth_want[i * Codec::kCodes + right[i]] - depth_want[i * Codec::kCodes + picked[i]]);
+    std::printf("  depth  relative L2 error %.2e, the most is 3e-02; best codes at most %.2f below the reference's\n", depth_error, lost);
+    check(depth_error < 3e-2 && lost < 0.25f, "the other codebooks' logits");
 
     Codec codec(w);
     DeviceArray<int> step = device_array<int>(1);

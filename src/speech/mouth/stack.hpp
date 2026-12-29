@@ -2,7 +2,7 @@
 //
 // A layer is norm, attention, residual, norm, gated feed-forward, residual; a layer with `post1` and `post2` also norms
 // what it adds. The pack holds each layer's queries, keys and values as one matrix, its gate and up projections as
-// another, so a layer is nine launches. All of them can be captured in a graph.
+// another, so a layer is nine launches, and one more before each Q8_0 matrix. All of them can be captured in a graph.
 #pragma once
 
 #include <string>

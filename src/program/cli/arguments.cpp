@@ -379,6 +379,10 @@ std::optional<int> parse_options(int argc, char** argv, CommonOptions& o, const 
         basalt::log::error("basalt", "--plan-reclaim-mib: only with --gpu-plan");
         return 2;
     }
+    if (!o.speech.empty() && !o.serve && !o.gpu_plan) {   // the server plans without --serve
+        basalt::log::error("basalt", "--speech: only with --serve");
+        return 2;
+    }
     basalt::platform::set_ram_reserve((uint64_t) o.ram_reserve_mib << 20);
     if (o.serve && o.ram_reserve_mib == 0 && !o.gpu_plan)
         basalt::log::warn("basalt", "RAM guard off (--ram-reserve-mib 0): low RAM can stop the engine or the machine");

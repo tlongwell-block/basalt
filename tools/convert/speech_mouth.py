@@ -117,7 +117,7 @@ class Mouth:
         self.bf16("text.table", self.bits("text_encoder.embed_tokens.weight"))
         self.layers("text", "text_encoder", count,
                     {"norm1": "pre_self_attn_layernorm", "post1": "post_self_attn_layernorm", "norm2": "pre_feedforward_layernorm",
-                     "post2": "post_feedforward_layernorm", "q_norm": "self_attn.q_norm", "k_norm": "self_attn.k_norm"}, 1.0, self.q8)
+                     "post2": "post_feedforward_layernorm", "q_norm": "self_attn.q_norm", "k_norm": "self_attn.k_norm"}, 1.0, self.bf16)
         self.bf16("text.out", self.bits("text_encoder_proj.weight"))
 
     def talk(self) -> None:

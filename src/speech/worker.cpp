@@ -28,12 +28,14 @@
 #include "basalt/speech/mouth.hpp"
 #include "basalt/speech/vad.hpp"
 #include "basalt/throw.hpp"
+#include "weights.hpp"
 
 namespace basalt::speech {
 namespace {
 
 using Clock = std::chrono::steady_clock;
 constexpr std::chrono::milliseconds kLead{400}, kFrameTime{1000 * Mouth::kFrame / Mouth::kRate};
+constexpr uint64_t kWorkBytes = 512ull << 20;   // caches, work arrays and kernels, beside the weights; rounded up
 
 core::ModelFile open_pack(const std::string& path) {
     core::ModelFile pack;
@@ -221,6 +223,11 @@ void Worker::State::say() {
 Worker::Worker(const std::string& path, int device) {
     const core::OnDevice on(device);
     s_ = std::make_unique<State>(open_pack(path), device);
+}
+
+uint64_t Worker::card_bytes(const std::string& path) {
+    const core::ModelFile pack = open_pack(path);
+    return Weights::card_bytes(pack.range("ear/gguf")) + Weights::card_bytes(pack.range("mouth/gguf"), kMouthOnHost) + kWorkBytes;
 }
 
 Worker::~Worker() {

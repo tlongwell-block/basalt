@@ -37,11 +37,16 @@ struct Matrix {
     bool q8() const;
 };
 
+/// The text-to-speech tensors that stay in the mapped file.
+inline constexpr std::initializer_list<std::string_view> kMouthOnHost = {"text.table", "voice.codes"};
+
 /// The tensors of a GGUF stored in a speech pack, copied to the current card in one block. The names in `on_host` stay
 /// in the mapped file.
 class Weights {
 public:
     explicit Weights(const core::FileRange& gguf, std::initializer_list<std::string_view> on_host = {});
+    /// The size of that block, from the file alone.
+    static size_t card_bytes(const core::FileRange& gguf, std::initializer_list<std::string_view> on_host = {});
 
     /// The tensor; throws when the pack has none of that name.
     const Matrix& at(const std::string& name) const;
