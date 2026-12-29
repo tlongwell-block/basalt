@@ -41,10 +41,6 @@ CASES = [
     ("mistral5", ["--serve", "--late-edit-checkpoint"], None, "late_edit_checkpoint=true"),
     ("museglimmer", ["--serve"], None, "late_edit_checkpoint=false"),
     ("museglimmer", ["--serve", "--late-edit-checkpoint"], None, "late_edit_checkpoint=true"),
-    ("mistral5", ["--serve", "--speech", "voice.basalt"], None, 'speech="voice.basalt"'),
-    ("mistral5", ["--speech", "voice.basalt"], 2, "--speech: only with --serve"),
-    ("mistral5", ["--speech", "voice.basalt", "--gpu-plan"], None, 'speech="voice.basalt"'),
-    ("gemma4", ["--serve", "--speech", "voice.basalt"], 2, "unknown argument: --speech"),
     ("qwen4exp", ["--late-edit-checkpoint"], 2, "unknown argument: --late-edit-checkpoint"),
     ("qwen4exp", ["--suffix-draft", "-3"], None, "suffix_draft=0"),                   # a minimum some models have
     ("gemma4", ["--suffix-draft", "-3"], None, "suffix_draft=-3"),

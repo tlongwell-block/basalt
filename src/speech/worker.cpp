@@ -37,13 +37,6 @@ using Clock = std::chrono::steady_clock;
 constexpr std::chrono::milliseconds kLead{400}, kFrameTime{1000 * Mouth::kFrame / Mouth::kRate};
 constexpr uint64_t kWorkBytes = 512ull << 20;   // caches, work arrays and kernels, beside the weights; rounded up
 
-core::ModelFile open_pack(const std::string& path) {
-    core::ModelFile pack;
-    std::string err;
-    if (!pack.open(path, err)) throw_runtime("--speech: %s", err.c_str());
-    return pack;
-}
-
 /// Splits off the text before the next space.
 std::string_view next_word(std::string_view& rest) {
     const size_t end = rest.find(' ');
@@ -198,13 +191,19 @@ void Worker::State::say() {
     says.pop_front();
 }
 
-Worker::Worker(const std::string& path, int device) {
-    const core::OnDevice on(device);
-    s_ = std::make_unique<State>(open_pack(path), device);
+bool Worker::present(const core::ModelFile& pack) {
+    for (const auto& section : pack.sections())
+        if (section.name.starts_with("ear/") || section.name.starts_with("mouth/") || section.name.starts_with("vad/"))
+            return true;
+    return false;
 }
 
-uint64_t Worker::card_bytes(const std::string& path) {
-    const core::ModelFile pack = open_pack(path);
+Worker::Worker(const core::ModelFile& pack, int device) {
+    const core::OnDevice on(device);
+    s_ = std::make_unique<State>(pack, device);
+}
+
+uint64_t Worker::card_bytes(const core::ModelFile& pack) {
     return Weights::card_bytes(pack.range("ear/gguf")) + Weights::card_bytes(pack.range("mouth/gguf"), kMouthOnHost) + kWorkBytes;
 }
 

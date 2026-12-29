@@ -20,8 +20,10 @@ import speech_ear
 import speech_mouth
 import speech_pack
 import speech_vad
+import test_checkpoint_mistral5 as mistral
+import verify_pack
 from gguf_reader import GGUFFile
-from model_file import ModelFile
+from model_file import HEADER_BYTES, ModelFile
 from test_checkpoint_museglimmer import write_safetensors
 
 
@@ -513,7 +515,13 @@ class PackTest(Case):
         silero(self.dir / "vad.safetensors")
         self.pack = self.dir / "out" / "speech.basalt"
         self.pack.parent.mkdir()
-        self.words = ["speech_pack.py", "--breeze", breeze, "--voice", voice, "--transcribe", self.ear.write(),
+        self.release = self.dir / "release"
+        self.model = self.dir / "text.basalt"
+        mistral.make_release(self.release, self.rng)
+        result = mistral.convert(self.release, self.model)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.words = ["speech_pack.py", "--model", str(self.model), "--breeze", breeze, "--voice", voice,
+                      "--transcribe", self.ear.write(),
                       "--vad", str(self.dir / "vad.safetensors"), "--out", str(self.pack)]
 
     def run_tool(self, *more: str) -> tuple[int, str]:
@@ -525,7 +533,24 @@ class PackTest(Case):
         self.assertEqual(self.run_tool(), (0, ""))
         pack = ModelFile(str(self.pack))
         tables = [f"tokenizer/{t}" for t in speech_pack.TABLES]
-        self.assertEqual(sorted(pack.names()), sorted(["vad/gguf"] + [f"{m}/{s}" for m in ("mouth", "ear") for s in ["gguf", *tables]]))
+        text = ModelFile(str(self.model))
+        self.assertCountEqual(pack.names(), text.names() + ["vad/gguf"] + [f"{m}/{s}" for m in ("mouth", "ear") for s in ["gguf", *tables]])
+        for name in text.names():
+            self.assertEqual(pack.read(name), text.read(name))
+        args = [str(self.pack), "--checkpoint", str(self.release), "--workers", "2"]
+        self.assertEqual(verify_pack._main(args), 0)
+        with self.pack.open("r+b") as f:
+            f.seek(pack.section("vad/gguf")[0])
+            f.write(b"BAD!")
+        self.assertEqual(verify_pack._main(args), 1)
+        self.assertEqual(self.run_tool("--force"), (0, ""))
+        with self.pack.open("r+b") as f:
+            header = f.read(HEADER_BYTES)
+            f.seek(0)
+            f.write(header.replace(b"vad/gguf", b"bad/gguf"))
+        self.assertEqual(verify_pack._main(args), 1)
+        self.assertEqual(self.run_tool("--force"), (0, ""))
+        pack = ModelFile(str(self.pack))
         self.assertTrue(all(pack.verify(name) for name in pack.names()))
         self.assertEqual(json.loads(pack.read("ear/tokenizer/vocab.json"))["\u0120ab"], 262)
         self.assertEqual(json.loads(pack.read("mouth/tokenizer/vocab.json"))["\u0120ab"], 264)
@@ -538,6 +563,14 @@ class PackTest(Case):
         self.assertIn("--force", err)
         self.assertEqual(self.run_tool("--force"), (0, ""))
         self.assertIn("vad/gguf", ModelFile(str(self.pack)).names())
+
+    def test_damaged_source_is_not_rehashed_as_good(self):
+        model = ModelFile(str(self.model))
+        with self.model.open("r+b") as f:
+            f.seek(model.section("experts")[0])
+            f.write(b"BAD!")
+        self.assertIn("checksum differs", self.run_tool()[1])
+        self.assertFalse(self.pack.exists())
 
     def test_a_failure_leaves_no_file(self):
         self.ear.config["encoder_config"]["conv_kernel_size"] = 31

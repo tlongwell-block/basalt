@@ -30,9 +30,16 @@ struct Packs {
         std::ifstream in(path, std::ios::binary);
         return {std::istreambuf_iterator<char>(in), {}};
     }
+    core::ModelFile open(const std::vector<core::fixture::Sec>& sections) const {
+        core::ModelFile pack;
+        std::string error;
+        if (!pack.open(core::fixture::write_model(dir.path / "model.basalt", sections), error)) throw std::runtime_error(error);
+        return pack;
+    }
     uint64_t bytes(const std::vector<Tensor>& ear, const std::vector<Tensor>& mouth) const {
-        return basalt::speech::Worker::card_bytes(core::fixture::write_model(
-            dir.path / "speech.basalt", {{"ear/gguf", gguf(ear)}, {"mouth/gguf", gguf(mouth)}}));
+        auto pack = open({{"gguf", "text"}, {"ear/gguf", gguf(ear)}, {"mouth/gguf", gguf(mouth)}});
+        check(basalt::speech::Worker::present(pack), "speech found beside text");
+        return basalt::speech::Worker::card_bytes(pack);
     }
 };
 
@@ -58,11 +65,9 @@ int main() {
     check(packs.bytes({small}, {small, {"text.table", {4096}, kF32}, {"voice.codes", {4096}, kF32}}) == least,
           "a weight that stays in the file does not");
     check(packs.bytes({small, {"text.table", {64}, kF32}}, {small}) == least + 256, "and only the text-to-speech model has those");
-    check(throws([&] { (void) basalt::speech::Worker::card_bytes((packs.dir.path / "none.basalt").string()); }),
-          "a pack that is not there throws");
+    check(!basalt::speech::Worker::present(packs.open({{"gguf", "text"}})), "text alone");
     check(throws([&] {
-              (void) basalt::speech::Worker::card_bytes(
-                  core::fixture::write_model(packs.dir.path / "half.basalt", {{"ear/gguf", packs.gguf({small})}}));
+              (void) basalt::speech::Worker::card_bytes(packs.open({{"ear/gguf", packs.gguf({small})}}));
           }),
           "a pack without one of the models throws");
     return failures ? 1 : 0;

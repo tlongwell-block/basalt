@@ -217,7 +217,7 @@ bool SessionRuntime::vram_command(const std::string& cmd, std::string& e, bool, 
 
 void SessionRuntime::sleep_command(bool down, std::string& e, std::string& reply) {
     if (speech_) {   // its models hold their VRAM and may use the card at any time
-        e = std::string(down ? "SLEEP" : "WAKE") + ": not with --speech";
+        e = std::string(down ? "SLEEP" : "WAKE") + ": speech is loaded";
         return;
     }
     int64_t slots = -1;

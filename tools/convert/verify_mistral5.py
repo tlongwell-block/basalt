@@ -52,6 +52,12 @@ def verify(pack: str, checkpoint: str, workers: int = 16) -> bool:
         if not ok or off % SECTION_ALIGN:
             bad(f"section {n}: " + ("checksum differs" if not ok else "not 2 MiB aligned"))
 
+    from speech_pack import SECTIONS
+    if SECTIONS.intersection(m.names()):
+        for name in sorted(SECTIONS):
+            if name not in m.sections or not m.section(name)[1]:
+                bad(f"missing or empty speech section {name}")
+
     # the release the pack names
     have = {s["path"]: s for s in meta.get("sources", [])}
     for p in ck.files:

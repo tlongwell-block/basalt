@@ -392,7 +392,7 @@ bool load_request(const basalt::program::CommonOptions& o, const basalt::core::M
     lreq.max_context = o.max_context;
     lreq.sessions = std::max(o.batch, 1);
     lreq.vision = o.vision;
-    lreq.speech = !o.speech.empty();
+    lreq.speech = o.serve && basalt::speech::Worker::present(model_file);
     lreq.expert_profile = o.expert_profile;
     if (o.serve && !o.expert_profile_save.empty()) {
         if (!basalt::core::check_profile_save_path(o.expert_profile_save, o.model, err)) return false;
@@ -453,9 +453,9 @@ std::string memory_plan_json(basalt::program::CommonOptions& o, const basalt::mo
     ask.host_available = basalt::platform::available_memory();
     ask.host_pinnable = basalt::platform::known_pinnable_memory();
     uint64_t speech = 0;   // the start loads the speech models first, onto the main card
-    if (!o.speech.empty()) {
+    if (basalt::speech::Worker::present(file)) {
         try {
-            speech = basalt::speech::Worker::card_bytes(o.speech);
+            speech = basalt::speech::Worker::card_bytes(file);
         } catch (const std::exception& e) {
             return basalt::model::memory_null_json(e.what());
         }
@@ -513,7 +513,7 @@ int run_session_model(basalt::program::CommonOptions& o, const basalt::model::Mo
         basalt::model::LoadRequest lreq;
         if (std::string err; !load_request(o, model_file, *adapter, lreq, err)) return fatal_start_error(err);
         std::unique_ptr<basalt::speech::Worker> speech;   // first: the model sizes its expert cache by the VRAM left
-        if (lreq.speech) speech = std::make_unique<basalt::speech::Worker>(o.speech, o.gpus.cards.front().device);
+        if (lreq.speech) speech = std::make_unique<basalt::speech::Worker>(model_file, o.gpus.cards.front().device);
         const basalt::model::Result r = adapter->start(lreq, started);
         if (!r.ok() || started.sessions.empty()) return fatal_start_error(r.message);
         if (o.gpus.cards.size() > 1) {   // the start line after the load: each card's part as the model reports it

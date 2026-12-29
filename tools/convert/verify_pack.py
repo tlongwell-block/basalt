@@ -523,7 +523,9 @@ def _main(argv=None) -> int:
         description="Read a .basalt file back and check it against the GGUF it was converted from: every "
                     "section's SHA-256 and every source tensor's bytes. Writes nothing.")
     ap.add_argument("pack", help="the .basalt file")
-    ap.add_argument("--gguf", action="append", metavar="FILE", required=True,
+    source = ap.add_mutually_exclusive_group(required=True)
+    source.add_argument("--checkpoint", help="Mistral 5 Nano release directory")
+    source.add_argument("--gguf", action="append", metavar="FILE",
                     help="the source GGUF file(s), in shard order (repeat per shard)")
     ap.add_argument("--hf-dir", metavar="DIR",
                     help="the BF16 checkpoint a Hy4 pack took its routed experts or Engram table from, when the GGUF has none")
@@ -536,7 +538,13 @@ def _main(argv=None) -> int:
                          "also cap the process working set. Not supported for BF16-source quantized packs")
     a = ap.parse_args(argv)
     try:
-        ok = verify(a.pack, a.gguf, a.workers, a.max_ram, a.hf_dir)
+        if a.checkpoint:
+            if a.max_ram is not None or a.hf_dir:
+                ap.error("--max-ram and --hf-dir require --gguf")
+            import verify_mistral5
+            ok = verify_mistral5.verify(a.pack, a.checkpoint, a.workers)
+        else:
+            ok = verify(a.pack, a.gguf, a.workers, a.max_ram, a.hf_dir)
     except S.ConvertError as e:                     # a broken source is an error of the command, not a traceback
         print(f"verify_pack: {e}", file=sys.stderr)
         return 1

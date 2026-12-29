@@ -115,8 +115,6 @@
 "                       tier cannot hold or admit the image and for idle slots on integrated GPUs.\n"
 "                       stream writes from the session wherever the disk tier will take it. image holds\n"
 "                       a whole image in RAM until the writer has it\n"
-"  --speech FILE        --serve: hear and speak too, with the models of a speech pack\n"
-"                       (tools/convert/speech_pack.py), on the main GPU beside the text model\n"
 "  --conversation-cache-dir DIR  --serve: the disk tier's folder (required with a budget unless the\n"
 "                       server starts the engine, which uses the model cache folder)\n"
 "  --vram-elastic       --serve (opt-in): the expert cache in segments (--vram-segment-mib,\n"

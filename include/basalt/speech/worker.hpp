@@ -14,15 +14,18 @@
 #include <memory>
 #include <string>
 
+namespace basalt::core { class ModelFile; }
+
 namespace basalt::speech {
 
 class Worker {
 public:
-    /// Loads the speech pack at `path` onto `device` and runs each model once, so nothing is reserved on the card later.
+    static bool present(const core::ModelFile& pack);
+    /// Loads the speech sections of `pack` onto `device` and runs each model once, so nothing is reserved on the card later.
     /// Throws std::runtime_error.
-    Worker(const std::string& path, int device);
+    Worker(const core::ModelFile& pack, int device);
     /// About what that takes of the card's memory, from the pack alone. Throws std::runtime_error.
-    static uint64_t card_bytes(const std::string& path);
+    static uint64_t card_bytes(const core::ModelFile& pack);
     /// Drops the work that is left.
     ~Worker();
 

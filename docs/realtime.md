@@ -6,9 +6,11 @@ a subset of the realtime protocol.
 
 ## Build a speech pack
 
-Keep the text model in its own pack. The [converter](../tools/convert/speech_pack.py)
-combines four local inputs into a second file. Start with the original
-checkpoints, including their configuration and tokenizer files.
+Start with a [Mistral 5 Nano pack](models/mistral5.md#pack). The
+[converter](../tools/convert/speech_pack.py) writes a new file containing the
+original sections and nine speech sections. Allow disk space for the entire
+output. Use the original speech checkpoints with their configuration and
+tokenizer files.
 
 - `--breeze` takes the Breeze checkpoint directory. Keep the codec under
   `audio_tokenizer/`, including its `config.json` and `model.safetensors`.
@@ -26,21 +28,26 @@ From the repository root, substitute your paths and run the following.
 
 ```sh
 uv run python tools/convert/speech_pack.py \
+  --model models/Mistral-5-Nano-Preview-MXFP4.basalt \
   --breeze models/breeze --voice models/breeze/voice.json \
   --transcribe models/transcribe --vad models/silero_vad_16k.safetensors \
-  --out models/speech.basalt
+  --out models/voice.basalt
 ```
 
-The converter prints the output path and size. Add `--force` to replace an
-existing pack. To change the voice, rebuild the pack with another voice file.
+The converter checks each copied section against its original checksum.
+It replaces any previous speech sections. Use `--force` to overwrite an
+existing destination. To verify all section hashes and compare the text and
+vision weights with the original Mistral release, run
+`python3 tools/convert/verify_pack.py models/voice.basalt --checkpoint ./Mistral-5-Nano-Preview`.
+The verifier checks speech section presence and integrity. It does not
+rebuild the speech models from their source checkpoints.
 
 ## Serve and connect
 
-In a [single-model configuration](configuration/index.md), add
-`"speech": "/absolute/path/to/models/speech.basalt"` to the text model's
-entry. Leave `model` pointing to the text pack. Start the server with
-`bin/basalt serve --config basalt_config.json`. The engine loads speech on
-the main GPU, leaving about 5 GiB less for cached experts.
+Run `bin/basalt serve models/voice.basalt` or set `model` to this file in a
+[single-model configuration](configuration/index.md). Serving automatically
+loads the speech sections on the main GPU, leaving about 5 GiB less for
+cached experts. Use the original model for text alone.
 
 - One voice session owns the microphone and speaker at a time. The socket
   accepts spoken input only. Send typed messages to the regular chat API.

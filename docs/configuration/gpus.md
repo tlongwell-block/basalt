@@ -72,7 +72,7 @@ The memory section of that answer on a 16 GB card, two of its five `largest_cont
 | `why` | For `no`, what is short, in the start's own words. |
 | `experts` | The model's routed experts and their bytes (0 for a dense model). |
 | `cards[]` | Each card in the start's order: `device` (the start's CUDA number, 0 the main card), `visible` (its place in the plan's `cards` list), `role` (`main`, `peer` for a card that holds experts beside it, `split` for a card that runs later layers). |
-| `free`, `total` | The card's memory as read before the start, `free` with `reclaimed`; the main card's without what the models of `--speech` will hold. |
+| `free`, `total` | The card's memory as read before the start, `free` with `reclaimed`; the main card's without what the embedded [speech models](../realtime.md) will hold. |
 | `reclaimed` | What `--plan-reclaim-mib` counted free on the card on top of the driver's figure (0 without it). |
 | `reserve` | What the start keeps free on it: the VRAM reserve, and for a KV pool the spare it leaves beside it. |
 | `weights` | Dense weights and the copies the start makes of them: int8 and FP8 forms, the head, the drafter, the decode windows' copies. |
