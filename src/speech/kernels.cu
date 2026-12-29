@@ -7,16 +7,10 @@
 #include <algorithm>
 #include <type_traits>
 
-#include "basalt/throw.hpp"
+#include "launch.cuh"
 
 namespace basalt::speech {
 namespace {
-
-void check(const char* what) {
-    const cudaError_t e = cudaGetLastError();
-    if (e != cudaSuccess) throw_runtime("speech: %s: %s", what, cudaGetErrorString(e));
-}
-unsigned blocks(int64_t n, int per) { return (unsigned) ((n + per - 1) / per); }
 
 __device__ __forceinline__ int at(Position p) { return p.base + (p.dev ? *p.dev : 0); }
 __device__ __forceinline__ float value(uint16_t bits) { return __uint_as_float((uint32_t) bits << 16); }
@@ -36,15 +30,6 @@ __device__ __forceinline__ float block_sum(float v, float* part) {
     v = warp_sum(lane < warps ? part[lane] : 0.f);
     __syncthreads();
     return v;
-}
-
-template <class W>
-__global__ void sum_rows_k(const W* table, const int* ids, int groups, int stride, int cols, float* out) {
-    const int c = blockIdx.x * blockDim.x + threadIdx.x;
-    if (c >= cols) return;
-    float sum = 0.f;
-    for (int g = 0; g < groups; ++g) sum += value(table[((size_t) g * stride + ids[g]) * cols + c]);
-    out[c] = sum;
 }
 
 // a block a row, a warp a head: the queries' heads, then the keys', then the values'
@@ -166,45 +151,19 @@ __global__ void __launch_bounds__(1024) residual_norm_k(float* x, const float* y
     for (int c = threadIdx.x; c < cols; c += blockDim.x) out[c] = x[c] * inv * w[c];
 }
 
-__global__ void gelu_gate_k(const float* gu, float* h, int64_t n, int width) {
-    const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= n) return;
-    const int64_t t = i / width, c = i % width;
-    const float g = gu[t * 2 * width + c], u = gu[t * 2 * width + width + c];
-    h[i] = 0.5f * g * (1.f + tanhf(0.79788456080286535588f * g * (1.f + 0.044715f * g * g))) * u;
+__device__ __forceinline__ float snaked(float v, float alpha, float inv_beta) {
+    const float s = sinf(alpha * v);
+    return v + inv_beta * s * s;
 }
 
-__device__ __forceinline__ float snake_of(float v, const float* alpha, const float* inv_beta, int c) {
-    if (!alpha) return v;
-    const float s = sinf(alpha[c] * v);
-    return v + inv_beta[c] * s * s;
-}
-
-__global__ void snake_k(const float* x, const float* bias, const float* alpha, const float* inv_beta, float* out, int rows,
-                        const int* step, int T, int cols) {
-    const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= (int64_t) T * cols) return;
-    const int c = (int) (i % cols);
-    const int64_t first = step ? (int64_t) *step * T % rows : 0;
-    out[first * cols + i] = snake_of(x[i] + (bias ? bias[c] : 0.f), alpha, inv_beta, c);
-}
-
-__global__ void unfold_k(Ring ring, const int* step, int T, int taps, int dilation, float4* out) {
-    const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
-    const int width = ring.cols / 4;
-    if (i >= (int64_t) T * taps * width) return;
-    const int c = (int) (i % width), k = (int) (i / width % taps), t = (int) (i / width / taps);
-    const int first = (int) ((int64_t) *step * T % ring.rows);
-    int r = first + t - (taps - 1 - k) * dilation;
-    if (r < 0) r += ring.rows;
-    out[i] = reinterpret_cast<const float4*>(ring.data)[(int64_t) r * width + c];
-}
+// the ring row that the step's first row goes to
+__device__ __forceinline__ int first_row(Ring ring, const int* step, int T) { return (int) ((int64_t) *step * T % ring.rows); }
 
 __global__ void __launch_bounds__(128) depthwise_norm_k(Ring ring, const int* step, const float* w, const float* bias,
                                                         const float* norm_w, const float* norm_b, float eps, int T, float* out) {
     __shared__ float part[4];
     const int t = blockIdx.x, cols = ring.cols;
-    const int first = (int) ((int64_t) *step * T % ring.rows);
+    const int first = first_row(ring, step, T);
     out += (size_t) t * cols;
     float sum = 0.f;
     for (int c = threadIdx.x; c < cols; c += 128) {
@@ -225,21 +184,6 @@ __global__ void __launch_bounds__(128) depthwise_norm_k(Ring ring, const int* st
     for (int c = threadIdx.x; c < cols; c += 128) out[c] = (out[c] - mean) * inv * norm_w[c] + norm_b[c];
 }
 
-__global__ void bias_gelu_k(float* x, const float* bias, int64_t n, int cols) {
-    const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= n) return;
-    const float v = x[i] + bias[i % cols];
-    x[i] = 0.5f * v * (1.f + erff(v * 0.70710678118654752440f));
-}
-__global__ void bias_residual_k(float* x, const float* y, const float* bias, int64_t n, int cols) {
-    const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < n) x[i] += (y ? y[i] : 0.f) + bias[i % cols];
-}
-__global__ void finish_pcm_k(const float* x, const float* bias, float* pcm, int n) {
-    const int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < n) pcm[i] = fminf(1.f, fmaxf(-1.f, x[i] + *bias));
-}
-
 // calls f with the head width as a constant
 template <class F>
 void with_width(int d, F&& f) {
@@ -248,24 +192,28 @@ void with_width(int d, F&& f) {
     else if (d == 256) f(std::integral_constant<int, 256>{});
     else throw_runtime("speech: a head width of %d", d);
 }
-cudaStream_t on(void* s) { return (cudaStream_t) s; }
 
 }  // namespace
 
-void sum_rows(const uint16_t* table, const int* ids, int groups, int stride, int cols, float* out, void* stream) {
-    sum_rows_k<<<blocks(cols, 128), 128, 0, on(stream)>>>(table, ids, groups, stride, cols, out);
-    check("sum_rows");
+template <class W>
+void sum_rows(const W* table, const int* ids, int groups, int stride, int cols, float* out, void* stream) {
+    each("sum_rows", cols, stream, [=] __device__(int64_t c) {
+        float sum = 0.f;
+        for (int g = 0; g < groups; ++g) sum += value(table[((size_t) g * stride + ids[g]) * cols + c]);
+        out[c] = sum;
+    });
 }
-void sum_rows(const float* table, const int* ids, int groups, int stride, int cols, float* out, void* stream) {
-    sum_rows_k<<<blocks(cols, 128), 128, 0, on(stream)>>>(table, ids, groups, stride, cols, out);
-    check("sum_rows");
-}
+template void sum_rows(const uint16_t*, const int*, int, int, int, float*, void*);
+template void sum_rows(const float*, const int*, int, int, int, float*, void*);
+
 void prepare_heads(float* qkv, const float* q_norm, const float* k_norm, float eps, const float* inv_freq, HeadShape s,
                    Position pos, int T, uint16_t* k, uint16_t* v, void* stream) {
     with_width(s.head_dim, [&](auto d) {
-        prepare_heads_k<d()><<<(unsigned) T, 32 * std::min(32, s.heads + 2 * s.kv_heads), 0, on(stream)>>>(qkv, q_norm, k_norm, eps, inv_freq, s, pos, (__half*) k, (__half*) v);
+        const int warps = std::min(32, s.heads + 2 * s.kv_heads);
+        prepare_heads_k<d()><<<(unsigned) T, 32 * warps, 0, on(stream)>>>(qkv, q_norm, k_norm, eps, inv_freq, s, pos,
+                                                                         (__half*) k, (__half*) v);
     });
-    check("prepare_heads");
+    check_launch("prepare_heads");
 }
 void attend(const float* qkv, const uint16_t* k, const uint16_t* v, HeadShape s, Position pos, int T, float* out, void* stream) {
     with_width(s.head_dim, [&](auto d) {
@@ -278,48 +226,56 @@ void attend(const float* qkv, const uint16_t* k, const uint16_t* v, HeadShape s,
         if (s.window) launch(std::integral_constant<int, 32>{});
         else launch(std::integral_constant<int, 8>{});
     });
-    check("attend");
+    check_launch("attend");
 }
 void residual_norm(float* x, const float* y, const float* bias, const float* post, const float* w, float* out, int T, int cols,
                    float eps, void* stream) {
     residual_norm_k<<<(unsigned) T, std::min(1024, cols), 0, on(stream)>>>(x, y, bias, post, w, out, cols, eps);
-    check("residual_norm");
+    check_launch("residual_norm");
 }
 void gelu_gate(const float* gu, float* h, int T, int width, void* stream) {
-    const int64_t n = (int64_t) T * width;
-    gelu_gate_k<<<blocks(n, 256), 256, 0, on(stream)>>>(gu, h, n, width);
-    check("gelu_gate");
+    each("gelu_gate", (int64_t) T * width, stream, [=] __device__(int64_t i) {
+        const float *at = gu + i / width * 2 * width + i % width, g = at[0], u = at[width];
+        h[i] = 0.5f * g * (1.f + tanhf(0.79788456080286535588f * g * (1.f + 0.044715f * g * g))) * u;
+    });
 }
 void snake_to_ring(const float* x, const float* alpha, const float* inv_beta, Ring ring, const int* step, int T, void* stream) {
-    snake_k<<<blocks((int64_t) T * ring.cols, 256), 256, 0, on(stream)>>>(x, nullptr, alpha, inv_beta, ring.data, ring.rows, step, T, ring.cols);
-    check("snake_to_ring");
+    each("snake_to_ring", (int64_t) T * ring.cols, stream, [=] __device__(int64_t i) {
+        const int64_t c = i % ring.cols;
+        ring.data[(int64_t) first_row(ring, step, T) * ring.cols + i] = alpha ? snaked(x[i], alpha[c], inv_beta[c]) : x[i];
+    });
 }
 void snake(float* x, const float* bias, const float* alpha, const float* inv_beta, int T, int cols, void* stream) {
-    snake_k<<<blocks((int64_t) T * cols, 256), 256, 0, on(stream)>>>(x, bias, alpha, inv_beta, x, T, nullptr, T, cols);
-    check("snake");
+    each("snake", (int64_t) T * cols, stream, [=] __device__(int64_t i) {
+        const int64_t c = i % cols;
+        x[i] = snaked(x[i] + bias[c], alpha[c], inv_beta[c]);
+    });
 }
 void unfold(Ring ring, const int* step, int T, int taps, int dilation, float* out, void* stream) {
-    unfold_k<<<blocks((int64_t) T * taps * (ring.cols / 4), 256), 256, 0, on(stream)>>>(ring, step, T, taps, dilation, (float4*) out);
-    check("unfold");
+    const int width = ring.cols / 4;   // four values at a time
+    each("unfold", (int64_t) T * taps * width, stream, [=] __device__(int64_t i) {
+        const int c = (int) (i % width), k = (int) (i / width % taps), t = (int) (i / width / taps);
+        int row = first_row(ring, step, T) + t - (taps - 1 - k) * dilation;
+        if (row < 0) row += ring.rows;
+        ((float4*) out)[i] = ((const float4*) ring.data)[(int64_t) row * width + c];
+    });
 }
 void depthwise_norm(Ring ring, const int* step, const float* w, const float* bias, const float* norm_w, const float* norm_b,
                     float eps, int T, float* out, void* stream) {
     depthwise_norm_k<<<(unsigned) T, 128, 0, on(stream)>>>(ring, step, w, bias, norm_w, norm_b, eps, T, out);
-    check("depthwise_norm");
+    check_launch("depthwise_norm");
 }
 void bias_gelu(float* x, const float* bias, int T, int cols, void* stream) {
-    const int64_t n = (int64_t) T * cols;
-    bias_gelu_k<<<blocks(n, 256), 256, 0, on(stream)>>>(x, bias, n, cols);
-    check("bias_gelu");
+    each("bias_gelu", (int64_t) T * cols, stream, [=] __device__(int64_t i) {
+        const float v = x[i] + bias[i % cols];
+        x[i] = 0.5f * v * (1.f + erff(v * 0.70710678118654752440f));
+    });
 }
 void bias_residual(float* x, const float* y, const float* bias, int T, int cols, void* stream) {
-    const int64_t n = (int64_t) T * cols;
-    bias_residual_k<<<blocks(n, 256), 256, 0, on(stream)>>>(x, y, bias, n, cols);
-    check("bias_residual");
+    each("bias_residual", (int64_t) T * cols, stream, [=] __device__(int64_t i) { x[i] += (y ? y[i] : 0.f) + bias[i % cols]; });
 }
 void finish_pcm(const float* x, const float* bias, float* pcm, int T, void* stream) {
-    finish_pcm_k<<<blocks(T, 256), 256, 0, on(stream)>>>(x, bias, pcm, T);
-    check("finish_pcm");
+    each("finish_pcm", T, stream, [=] __device__(int64_t i) { pcm[i] = fminf(1.f, fmaxf(-1.f, x[i] + *bias)); });
 }
 
 }  // namespace basalt::speech

@@ -28,9 +28,9 @@ struct HeadShape {
     int window = 0;        ///< a row sees this many positions up to and with its own; 0: every row sees every row
 };
 
-/// out[c] = sum over g of table[g * stride + ids[g]][c].
-void sum_rows(const uint16_t* table, const int* ids, int groups, int stride, int cols, float* out, void* stream);
-void sum_rows(const float* table, const int* ids, int groups, int stride, int cols, float* out, void* stream);
+/// out[c] = sum over g of table[g * stride + ids[g]][c], a table of BF16 (uint16_t) or float.
+template <class W>
+void sum_rows(const W* table, const int* ids, int groups, int stride, int cols, float* out, void* stream);
 
 /// qkv [T][(heads + 2 kv_heads) head_dim]: q normed and rotated in place, k and v written to the cache at `pos` + t.
 /// `q_norm` / `k_norm` null: no norm. The rotation pairs dims i and i + head_dim / 2 with `inv_freq[i]`.

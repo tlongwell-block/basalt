@@ -10,6 +10,7 @@ add_library(speech STATIC src/speech/kernels.cu src/speech/ear/ear_kernels.cu sr
             src/speech/ear/ear.cpp src/speech/ear/network.cpp
             src/speech/mouth/codec.cpp src/speech/mouth/mouth.cpp src/speech/mouth/phrase.cpp src/speech/mouth/stack.cpp
             src/speech/worker.cpp)
+target_compile_options(speech PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--extended-lambda>)
 target_include_directories(speech PUBLIC include PRIVATE ${_gpu_include_directories})
 target_link_libraries(speech PUBLIC speech_host kernels model_file PRIVATE engine_session window_gemm warnings ${_gpu_runtime_target})
 
