@@ -77,16 +77,11 @@ void network_stages(ear::Network& network, const Stream& stream, const std::stri
 void recording(Ear& ear, const std::string& dir) {
     std::vector<int16_t> pcm;
     for (const float v : read_raw<float>(dir + "pcm.f32")) pcm.push_back((int16_t) std::lrint(v * 32768.f));
-    const auto line = [&](const char* file) {
-        const std::vector<char> bytes = read_raw<char>(dir + file);
-        std::string s(bytes.begin(), bytes.end());
-        while (s.ends_with('\n')) s.pop_back();
-        return s;
-    };
-    const std::string text = line("text.txt"), language = line("language.txt");
+    const std::vector<char> bytes = read_raw<char>(dir + "text.txt");
+    const std::string text(bytes.begin(), bytes.end());
     for (int pass = 0; pass < 2; ++pass) {   // the second is the one to time
         const auto from = std::chrono::steady_clock::now();
-        ear.begin(pcm, language);
+        ear.begin(pcm);
         int slices = 1;
         while (ear.next()) ++slices;
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count();

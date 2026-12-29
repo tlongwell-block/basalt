@@ -58,6 +58,7 @@ Ear::State::State(const core::ModelFile& pack)
     if (!pack.read("ear/tokenizer/vocab.json", vocab, err) || !pack.read("ear/tokenizer/token_type.json", types, err) ||
         !load_transcript_vocabulary(tokenizer, view(vocab), view(types), err))
         throw_runtime("speech: %s", err.c_str());
+    start = transcript_prompt(tokenizer);
 }
 
 /// The current clip through the subsampler, and the first layers of the encoder.
@@ -97,11 +98,8 @@ void Ear::State::end_clip() {
 Ear::Ear(const core::ModelFile& pack) : s_(std::make_unique<State>(pack)) {}
 Ear::~Ear() = default;
 
-void Ear::begin(std::span<const int16_t> pcm, std::string_view language, bool cut_off) {
+void Ear::begin(std::span<const int16_t> pcm, bool cut_off) {
     reset();
-    std::string err;
-    if (!transcript_prompt(s_->tokenizer, language.empty() ? "unklang" : language, s_->start, err)) throw_invalid("speech: %s", err.c_str());
-    if (s_->start.size() > (size_t) ear::Network::kPrompt) throw_runtime("speech: a prompt of %zu tokens", s_->start.size());
     if (pcm.empty()) return;
     s_->pcm.resize(pcm.size());
     std::transform(pcm.begin(), pcm.end(), s_->pcm.begin(), [](int16_t v) { return (float) v / 32768.f; });

@@ -194,7 +194,7 @@ void Worker::State::attempt(std::deque<Task>& tasks, bool& active, F&& work) {
 
 void Worker::State::hear() {
     const Task& task = hears.front();
-    if (!std::exchange(hearing, true)) ear.begin(pcm_of(task.payload), {}, task.partial);
+    if (!std::exchange(hearing, true)) ear.begin(pcm_of(task.payload), task.partial);
     if (ear.next()) return;
     reply("HEARD", task.id, program::json_quote(ear.text()));
     hearing = false;

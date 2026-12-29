@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdio>
 #include <numbers>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -76,9 +77,9 @@ void clips() {
     check(token_limit(0) == 25 && token_limit(16000) == 50 && token_limit(kLongestClip) == 900, "the token limit grows with the clip");
 }
 
-// A vocabulary with the marks (0..6), every byte's fallback token from 7 on, then a few words.
-bool load(basalt::program::Tokenizer& t, std::string& err) {
-    const char* marks[] = {"<|endoftext|>", "<|startoftranscript|>", "<|pnc|>", "<|startofcontext|>", "<|verbatim|>", "<|en|>", "<|ja|>"};
+// A vocabulary with the marks (0..5), every byte's fallback token from 6 on, then a few words.
+bool load(basalt::program::Tokenizer& t, const char* last_mark, std::string& err) {
+    const char* marks[] = {"<|endoftext|>", "<|startoftranscript|>", "<|pnc|>", "<|startofcontext|>", "<|verbatim|>", last_mark};
     std::string vocab = "{", types = "[";
     int id = 0;
     auto add = [&](const std::string& token, int type) {
@@ -97,13 +98,16 @@ bool load(basalt::program::Tokenizer& t, std::string& err) {
 }
 
 void text() {
-    basalt::program::Tokenizer t;
+    basalt::program::Tokenizer t, other;
     std::string err;
-    check(load(t, err), "the vocabulary loads", err);
-    constexpr int kByte = 7, kSpace = kByte + 256, kHello = kSpace + 1, kComma = kSpace + 2, kWorld = kSpace + 3, kStop = kSpace + 4;
-    std::vector<int32_t> prompt;
-    check(transcript_prompt(t, "ja", prompt, err) && prompt == std::vector<int32_t>{kSpace, 3, 1, 2, 4, 6}, "the prompt names the language", err);
-    check(!transcript_prompt(t, "xx", prompt, err) && err.find("<|xx|>") != std::string::npos, "an unknown language is refused", err);
+    check(load(t, "<|unklang|>", err) && load(other, "<|en|>", err), "the vocabulary loads", err);
+    constexpr int kByte = 6, kSpace = kByte + 256, kHello = kSpace + 1, kComma = kSpace + 2, kWorld = kSpace + 3, kStop = kSpace + 4;
+    check(transcript_prompt(t) == std::vector<int32_t>{kSpace, 3, 1, 2, 4, 5}, "the prompt is a space and its marks");
+    try {
+        (void) transcript_prompt(other);
+        check(false, "a vocabulary without one of them is refused");
+    } catch (const std::runtime_error&) {
+    }
 
     check(transcript_text(t, {kHello, kComma, kWorld, kStop, 0}) == "Hello, world.", "tokens become text without marks and outer spaces");
     check(transcript_text(t, {0}).empty() && transcript_text(t, {kSpace}).empty(), "nothing said is empty text");
