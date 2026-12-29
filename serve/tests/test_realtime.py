@@ -23,6 +23,7 @@ class Pipe:
         self.heard = []
         self.hushed = threading.Event()
         self.hold = False
+        self.fail = False
 
     def flush(self):
         pass
@@ -42,6 +43,9 @@ class Pipe:
             route(f'HEARD {key} "How is the weather?"')
         elif command == "SAY":
             self.said.append(data.decode())
+            if self.fail:
+                route(f'SPEECH_ERROR {key} "failed"')
+                return
             route(f"AUDIO {key} 0 " + base64.b64encode(bytes(4800)).decode())
             if not self.hold:
                 route(f"SAID {key}")
@@ -340,5 +344,24 @@ def test_reply_goes_first_until_it_is_written():
             voice.generate = lambda *_: iter([None])     # a turn that fails gives its place up too
             voice.start(bytes(1024))
             assert left.wait(2)
+        finally:
+            voice.close()
+
+
+def test_failed_phrase_stops_the_rest_of_the_reply():
+    from serve.realtime_session import Conversation
+    pipe, events = Pipe(), []
+
+    def generate(*_):
+        yield SimpleNamespace(kind="content", text="One. Two. Three.")
+
+    pipe.fail = True
+    with pipe.run.speech.operation() as key:
+        voice = Conversation(pipe.run.speech, key, generate, events.append)
+        try:
+            voice.start(bytes(1024))
+            voice.task.result(timeout=2)
+            assert events[-1]["status"] == "failed"
+            assert pipe.said == ["One."]
         finally:
             voice.close()

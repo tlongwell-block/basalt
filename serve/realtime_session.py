@@ -3,6 +3,7 @@ import base64
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing, nullcontext
 import json
+from queue import SimpleQueue
 import re
 import threading
 import uuid
@@ -226,29 +227,36 @@ class Conversation:
                 self.responding = True
                 self.send("response.created", item_id=self.item)
             calls = []
+            phrases = SimpleQueue()
+
+            def speak():
+                for phrase in iter(phrases.get, None):
+                    self.say(phrase, cancel)
+
             with ThreadPoolExecutor(max_workers=1) as mouth:
-                futures = []
+                speaking = mouth.submit(speak)
                 text = ""
-                with closing(self.generate(history, tools, cancel)) as stream:
-                    for ev in stream:
-                        check()
-                        if futures and futures[-1].done():
-                            futures[-1].result()
-                        if ev.kind == "tool_call":
-                            calls.append(dict(id=ev.call.id, type="function", function=dict(
-                                name=ev.call.name, arguments=json.dumps(ev.call.arguments))))
-                            continue
-                        text += ev.text
-                        while end := phrase_end(text):
-                            phrase, text = text[:end], text[end:]
-                            if not phrase.strip():
+                try:
+                    with closing(self.generate(history, tools, cancel)) as stream:
+                        for ev in stream:
+                            check()
+                            if speaking.done():
+                                speaking.result()
+                            if ev.kind == "tool_call":
+                                calls.append(dict(id=ev.call.id, type="function", function=dict(
+                                    name=ev.call.name, arguments=json.dumps(ev.call.arguments))))
                                 continue
-                            futures.append(mouth.submit(self.say, phrase, cancel))
-                first.close()
-                if text.strip():
-                    futures.append(mouth.submit(self.say, text, cancel))
-                for future in futures:
-                    future.result()
+                            text += ev.text
+                            while end := phrase_end(text):
+                                phrase, text = text[:end], text[end:]
+                                if phrase.strip():
+                                    phrases.put(phrase)
+                    if text.strip():
+                        phrases.put(text)
+                finally:
+                    first.close()
+                    phrases.put(None)
+                speaking.result()
             with self.lock:
                 check()
                 if calls:
