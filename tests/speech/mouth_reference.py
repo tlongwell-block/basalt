@@ -7,8 +7,9 @@ runs this script. OUT gets raw little-endian files:
     text.f32       phrase 0's rows for the backbone           [tokens][width]
     in.f32         the voice's rows, then phrase 0's          [rows][width]
     talk.f32       the backbone's output for them             [rows][width]
-    head.f32       the first codebook's logits after them     [entries]
-    depth.f32      the other codebooks' logits, given the voice's first frame  [15][entries]
+    head.f32       the first codebook's logits, END's last, at the row each of the voice's frames is drawn from, at its last
+                   frame, where the voice ends, and at phrase 0's last row  [frames + 2][2049]
+    depth.f32      the other codebooks' logits, given each of the voice's frames  [frames][15][2048]
     codec.f32      the sound of the voice's codes             [frames * 1920]"""
 from __future__ import annotations
 
@@ -20,6 +21,7 @@ import sys
 import numpy as np
 import torch
 
+CODES, END = 2048, 2051     # the codes of a codebook; the first one's entry that ends a phrase
 PHRASES = ("The train to the coast leaves at a quarter past seven, so we have plenty of time.",
            "Really?\n\nThat's 42% more  than <bos> I expected\u2026 \u00a1caf\u00e9! \U0001f600")
 
@@ -63,11 +65,11 @@ def main() -> None:
         save("text", second)
         save("in", rows)
         save("talk", hidden)
-        save("head", model.lm_head(hidden[-1:]))
-        drawn = codes[0]
-        x = torch.cat([torch.zeros(1, dtype=torch.long), drawn[:-1]])[None]
-        depth = model.depth_decoder.model(input_ids=x, backbone_last_hidden_state=hidden[-1:]).last_hidden_state
-        save("depth", model.depth_decoder.codebooks_head(depth[:, 1:])[0])
+        drawn_from = hidden[len(first) - 1:len(first) + len(codes)]
+        save("head", model.lm_head(torch.cat([drawn_from, hidden[-1:]]))[:, [*range(CODES), END]])
+        x = torch.cat([torch.zeros_like(codes[:, :1]), codes[:, :-1]], dim=1)
+        depth = model.depth_decoder.model(input_ids=x, backbone_last_hidden_state=drawn_from[:-1]).last_hidden_state
+        save("depth", model.depth_decoder.codebooks_head(depth[:, 1:])[:, :, :CODES])
         save("codec", decoder(codes.T[None]).reshape(-1))
 
 
