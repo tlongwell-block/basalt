@@ -46,9 +46,9 @@ the main GPU, leaving about 5 GiB less for cached experts.
   accepts spoken input only. Send typed messages to the regular chat API.
 - Each reply uses a normal text slot. The connection releases it between
   replies. Allow five slots for four simultaneous text streams and a reply.
-- A reply goes ahead of waiting text prompts. From the end of the question
-  until its text is written, no new prompt read starts while a slot is free.
-  Running streams continue.
+- A voice reply has priority over waiting text prompts until its text is
+  written. It gives up priority if it must wait for resources. Running
+  streams continue.
 - The engine cannot sleep while speech is loaded. Leave `idle-sleep` off.
 - Two-GPU operation with speech is untested.
 

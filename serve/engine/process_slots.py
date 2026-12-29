@@ -328,7 +328,12 @@ class EngineSlots:
         try:
             yield
         finally:
-            with self.slot_cv:
+            self.release_priority(cancel)
+
+    def release_priority(self, cancel):
+        """A request waiting for another's resources must let that request run."""
+        with self.slot_cv:
+            if self.first is cancel:
                 self.first = None
                 self.slot_cv.notify_all()
 
@@ -342,14 +347,13 @@ class EngineSlots:
         def shorter() -> bool:      # a much shorter request waits (slot_cv held)
             return any(e is not entry and e[0] * 2 <= entry[0] for e in self.wait_lens)
 
-        def gave_way() -> bool:     # a read this request may not pass waits (slot_cv held)
-            return not entry[1] and self._behind_read(entry[0])
-
-        def goes_later() -> bool:   # another goes first (slot_cv held)
-            first = getattr(self, "first", None)
-            if first is cancel:
+        def goes_later() -> bool:   # slot_cv held
+            if self.first is cancel:
                 return False
-            return (first is not None and not all(self.slot_busy)) or shorter() or gave_way()
+            if self.first is not None and not all(self.slot_busy):
+                return True
+            return shorter() or (not entry[1] and self._behind_read(entry[0]))
+
         with self.slot_cv:
             self.waiting += 1
             if asked is not None:
@@ -365,7 +369,8 @@ class EngineSlots:
                     # engine gone and not restarting: end now rather than wait for lines nobody will answer
                     raise EngineDied("the engine stopped while this request waited; it was not sent")
                 with self.slot_cv:
-                    turn = after_epoch is None or self.ctl_epoch > after_epoch or not shorter()
+                    turn = (after_epoch is None or self.first is cancel
+                            or self.ctl_epoch > after_epoch or not shorter())
                 if turn and self.ctl.acquire(timeout=0.5):
                     # a much shorter waiting request goes first: a decoder asking again is not held behind long reads
                     with self.slot_cv:

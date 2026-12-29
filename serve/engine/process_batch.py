@@ -398,6 +398,7 @@ class EngineBatch:
                                         self.ctl.release()
                                         holding = False
                                         self.slot_cv.notify_all()
+                                    self.release_priority(cancel)
                                     if watching or not callbacks:
                                         left_s = slot_beat - time.monotonic()
                                         if left_s > 0:
@@ -523,6 +524,7 @@ class EngineBatch:
                                 if not owns(slot, slot_gen):
                                     raise EngineDied("the engine restarted during the request")
                                 ends = self.slot_ends
+                                self.release_priority(cancel)
                                 self.admission.room_refused(place, ends)
                                 self.slot_busy[slot] = False
                                 self.slot_cv.notify_all()

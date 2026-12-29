@@ -23,6 +23,7 @@ def chat(router, svc, session, history, tools, cancel):
         while not router.wait(turn, 0.05):
             if cancel.is_set():
                 return
+            svc.engine.release_priority(cancel)
             router.check_timeout(turn)
         if cancel.is_set():
             return
