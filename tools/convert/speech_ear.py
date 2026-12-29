@@ -22,8 +22,9 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
 import model_sections as S  # noqa: E402
 from checkpoint_file import Checkpoint  # noqa: E402
-from checkpoint_gemma4_metadata import _byte_spelling  # noqa: E402
+from tokenizer import BYTE_TO_UNICODE  # noqa: E402
 from gguf_writer import GGUFWriter  # noqa: E402
+from quant_codecs import _bf16_to_f32  # noqa: E402
 
 CONTROL, NORMAL, BYTE = 3, 1, 6     # GGUF's token types
 LEFT_OUT = ("fp8_scales.safetensors",)   # for runtimes that make the weights FP8
@@ -35,11 +36,12 @@ def _bits(ck: Checkpoint, *names: str) -> np.ndarray:
     """BF16 tensors' stored values, those of several names stacked along the first axis."""
     for name in names:
         ck.need(name, "BF16")
-    return np.concatenate([ck.raw(name).view("<u2").reshape(ck.t[name][3]) for name in names])
+    rows = [ck.raw(name).view("<u2").reshape(ck.t[name][3]) for name in names]
+    return rows[0] if len(rows) == 1 else np.concatenate(rows)
 
 
 def _f32(ck: Checkpoint, *names: str) -> np.ndarray:
-    return (_bits(ck, *names).astype("<u4") << 16).view("<f4")
+    return _bf16_to_f32(_bits(ck, *names))
 
 
 def _halved(bits: np.ndarray) -> np.ndarray:
@@ -90,11 +92,11 @@ def weights(ck: Checkpoint) -> GGUFWriter:
 
     def matrix(name: str, bits: np.ndarray) -> None:
         bits = bits.reshape(len(bits), -1)
-        out.add_raw(name, [bits.shape[1], bits.shape[0]], "BF16", bits.astype("<u2").tobytes())
+        out.add_raw(name, [bits.shape[1], bits.shape[0]], "BF16", bits.tobytes())
 
     def vector(name: str, x: np.ndarray) -> None:
         x = x.reshape(len(x), -1) if x.ndim > 1 else x[None]
-        out.add_raw(name, [x.shape[1], x.shape[0]], "F32", x.astype("<f4").tobytes())
+        out.add_raw(name, [x.shape[1], x.shape[0]], "F32", x.astype("<f4", copy=False).tobytes())
 
     sub = "encoder.pre_encode."
     vector("sub.conv", _f32(ck, sub + "conv.0.weight"))
@@ -174,12 +176,11 @@ def tokenizer(directory: pathlib.Path) -> dict:
     by_id = sorted(model["vocab"].items(), key=lambda kv: kv[1])
     if [i for _, i in by_id] != list(range(len(by_id))):
         raise S.ConvertError("tokenizer.json: the ids are not 0..n - 1")
-    spell = _byte_spelling()
     special = {int(a["id"]) for a in tj["added_tokens"]}
     spelled, kinds = {}, []
     for token, i in by_id:
         byte = re.fullmatch(r"<0x[0-9A-F]{2}>", token) is not None
-        spelled[token] = token if byte or i in special else "".join(spell[b] for b in token.replace("\u2581", " ").encode("utf-8"))
+        spelled[token] = token if byte or i in special else "".join(BYTE_TO_UNICODE[b] for b in token.replace("\u2581", " ").encode("utf-8"))
         kinds.append(CONTROL if i in special else BYTE if byte else NORMAL)
     pairs = (m if isinstance(m, list) else m.split(" ") for m in model["merges"])
     return {"tokenizer.ggml.model": "gpt2", "tokenizer.ggml.pre": "gemma4", "tokenizer.ggml.tokens": list(spelled.values()),
