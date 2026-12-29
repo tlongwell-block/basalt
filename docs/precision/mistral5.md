@@ -248,16 +248,16 @@ stays disabled under both `--gpu-mode peer` and `--diag-tier-frozen`.
 
 ## Speech
 
-A [speech pack](../realtime.md#build-a-speech-pack) is optional and leaves the text model's numbers as they are above. Its own
-weights are rounded once, from the BF16 checkpoints.
+A [speech pack](../realtime.md#build-a-speech-pack) is optional and leaves the text model's numbers as they are above. Only
+the Q8_0 weights are rounded, once, from the BF16 checkpoint.
 
 | Part | Format |
 | --- | --- |
-| Voice: backbone and depth decoder projections | Q8_0, split into code and scale planes at load without a second rounding; the input rows are rounded to q8_1 once a product |
-| Voice: text encoder, embeddings, output heads | BF16 as stored |
+| Voice: attention and feed-forward projections of the backbone and depth decoder | Q8_0, split into code and scale planes at load without a second rounding; the input rows are rounded to q8_1 once a product |
+| Voice: text encoder and its output projection, embeddings, the depth decoder's input projection, output heads | BF16 as stored |
 | Voice: codec, norms; the voice detector | F32 |
-| Transcriber projections | BF16 as stored |
-| Transcriber norms, biases, convolutions | F32 |
+| Transcriber projections, pointwise convolutions, embedding (also the output head) | BF16 |
+| Transcriber norms, biases, first and depthwise convolutions | F32 |
 | Attention caches of all of them | FP16 |
 
 Int8 keeps the voice out of the text streams' way: its weights are read from VRAM for every 80 ms of sound. On an RTX 5090 at
