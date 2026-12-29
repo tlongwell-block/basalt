@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -54,6 +55,7 @@ std::vector<int> best(const std::vector<float>& x, size_t rows) {
 /// picked code falls short of the best by less than `gate`, by `want`'s logits.
 void compare_picks(const char* name, const std::vector<float>& got, const std::vector<float>& want, size_t rows, float gate) {
     if (got.size() != want.size()) return check(false, "the number of logits");
+    check(std::all_of(got.begin(), got.end(), [](float v) { return std::isfinite(v); }), "a logit is not a number");
     const std::vector<int> picked = best(got, rows), right = best(want, rows);
     const size_t cols = want.size() / rows;
     size_t differ = 0, worst = 0;

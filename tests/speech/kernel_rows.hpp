@@ -32,6 +32,7 @@ template <class T>
 basalt::speech::DeviceArray<T> up(const std::vector<T>& x) {
     auto d = basalt::speech::device_array<T>(std::max<size_t>(x.size(), 1));
     basalt::speech::check_cuda(cudaMemcpy(d.get(), x.data(), x.size() * sizeof(T), cudaMemcpyHostToDevice), "copy");
+    basalt::speech::check_cuda(cudaStreamSynchronize(nullptr), "copy");   // a small copy is only staged when the call returns
     return d;
 }
 template <class T>
