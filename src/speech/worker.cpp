@@ -70,11 +70,23 @@ void reply(const char* kind, const std::string& id, const std::string& value = {
     protocol::emit_text(std::string(kind) + " " + id + (value.empty() ? "" : " ") + value + "\n");
 }
 
+/// Does a piece of an operation's work; false when it fails, whose error is then the operation's last line.
+template <class F>
+bool attempt(std::string id, F&& work) {
+    try {
+        work();
+        return true;
+    } catch (const std::exception& e) {
+        reply("SPEECH_ERROR", id, program::json_quote(e.what()));
+        return false;
+    }
+}
+
 }  // namespace
 
 struct Worker::State {
-    /// A HEAR or a SAY.
-    struct Task { std::string id, payload; bool partial = false; };
+    /// A HEAR, a SAY or a HUSH. `begun`: its model is at work on it.
+    struct Task { std::string kind, id, payload; bool partial = false, begun = false; };
 
     const int device;
     // the caller's thread
@@ -83,15 +95,14 @@ struct Worker::State {
     // the worker's
     Ear ear;
     Mouth mouth;
-    std::deque<Task> hears, says;           // the first of each is under way once its flag is set
-    bool hearing = false, saying = false;
+    std::deque<Task> hears, says;
     int frame = 0;
     std::string last_said;
     Clock::time_point played;   // when a listener has heard all the sound so far
     // both
     std::mutex mu;
     std::condition_variable wake;
-    std::deque<std::string> inbox;
+    std::deque<Task> inbox;
     bool ending = false;
     std::thread thread;
 
@@ -99,12 +110,9 @@ struct Worker::State {
     void warm_up();
     void listen(const std::string& id, std::string_view payload);
     void run();
-    void obey(std::string_view line);
     void hush(const std::string& id);
     void hear();
     void say();
-    template <class F>
-    void attempt(std::deque<Task>& tasks, bool& active, F&& work);
 };
 
 Worker::State::State(const core::ModelFile& pack, int device_) : device(device_), vad(pack), ear(pack), mouth(pack) {
@@ -134,28 +142,22 @@ void Worker::State::listen(const std::string& id, std::string_view payload) {
 void Worker::State::run() {
     const core::OnDevice on(device);
     for (;;) {
-        std::deque<std::string> lines;
+        std::deque<Task> tasks;
         {
             std::unique_lock<std::mutex> lock(mu);
             const auto called = [&] { return ending || !inbox.empty() || !hears.empty(); };
             if (says.empty()) wake.wait(lock, called);
             else wake.wait_until(lock, played - kLead, called);
             if (ending) return;
-            lines.swap(inbox);
+            tasks.swap(inbox);
         }
-        for (const std::string& line : lines) obey(line);
-        if (!hears.empty()) attempt(hears, hearing, [&] { hear(); });
-        if (!says.empty() && Clock::now() >= played - kLead) attempt(says, saying, [&] { say(); });
+        for (Task& task : tasks) {
+            if (task.kind == "HUSH") hush(task.id);
+            else (task.kind == "HEAR" ? hears : says).push_back(std::move(task));
+        }
+        if (!hears.empty() && !attempt(hears.front().id, [&] { hear(); })) hears.pop_front();
+        if (!says.empty() && Clock::now() >= played - kLead && !attempt(says.front().id, [&] { say(); })) says.pop_front();
     }
-}
-
-void Worker::State::obey(std::string_view line) {
-    const std::string_view kind = next_word(line);
-    Task task{std::string(next_word(line)), {}, false};
-    if (kind == "HUSH") return hush(task.id);
-    task.payload = next_word(line);
-    task.partial = line == "partial=1";
-    (kind == "HEAR" ? hears : says).push_back(std::move(task));
 }
 
 void Worker::State::hush(const std::string& id) {
@@ -163,47 +165,25 @@ void Worker::State::hush(const std::string& id) {
         mouth.reset();
         played = {};
     }
-    for (auto* tasks : {&hears, &says})
-        for (auto t = tasks->begin(); t != tasks->end(); ++t) {
-            if (t->id != id) continue;
-            const bool heard = tasks == &hears, active = t == tasks->begin();
-            tasks->erase(t);
-            if (heard) {
-                if (active && std::exchange(hearing, false)) ear.reset();
-                reply("HEARD", id, "\"\"");
-            } else {
-                if (active) saying = false;
-                reply("SAID", id);
-            }
-            return;
-        }
-}
-
-/// Runs a piece of the first task's work; one that fails gives its error as the last line.
-template <class F>
-void Worker::State::attempt(std::deque<Task>& tasks, bool& active, F&& work) {
-    const std::string id = tasks.front().id;
-    try {
-        work();
-    } catch (const std::exception& e) {
-        active = false;
-        tasks.pop_front();
-        reply("SPEECH_ERROR", id, program::json_quote(e.what()));
-    }
+    const auto named = [&](const Task& task) { return task.id == id; };
+    if (const auto task = std::find_if(hears.begin(), hears.end(), named); task != hears.end()) {
+        if (task->begun) ear.reset();
+        hears.erase(task);
+        reply("HEARD", id, "\"\"");
+    } else if (std::erase_if(says, named)) reply("SAID", id);
 }
 
 void Worker::State::hear() {
-    const Task& task = hears.front();
-    if (!std::exchange(hearing, true)) ear.begin(pcm_of(task.payload), {}, task.partial);
+    Task& task = hears.front();
+    if (!std::exchange(task.begun, true)) ear.begin(pcm_of(task.payload), {}, task.partial);
     if (ear.next()) return;
     reply("HEARD", task.id, program::json_quote(ear.text()));
-    hearing = false;
     hears.pop_front();
 }
 
 void Worker::State::say() {
-    const Task& task = says.front();
-    if (!std::exchange(saying, true)) {
+    Task& task = says.front();
+    if (!std::exchange(task.begun, true)) {
         last_said = task.id;
         frame = 0;
         mouth.begin(bytes_of(task.payload));
@@ -216,7 +196,6 @@ void Worker::State::say() {
         return reply("AUDIO", task.id, audio);
     }
     reply("SAID", task.id);
-    saying = false;
     says.pop_front();
 }
 
@@ -247,20 +226,19 @@ bool Worker::take(const std::string& line) {
     if (kind != "LISTEN" && kind != "HEAR" && kind != "SAY" && kind != "HUSH") return false;
     const std::string id(next_word(rest));
     if (kind == "LISTEN") {
-        try {
-            s_->listen(id, rest);
-        } catch (const std::exception& e) {
-            reply("SPEECH_ERROR", id, program::json_quote(e.what()));
-        }
+        attempt(id, [&] { s_->listen(id, rest); });
         return true;
     }
     if (kind == "HUSH" && id == s_->microphone) {
         s_->vad.reset();
         return true;
     }
+    State::Task task{std::string(kind), id, std::string(next_word(rest))};
+    task.partial = rest == "partial=1";
+
     {
         std::lock_guard<std::mutex> lock(s_->mu);
-        s_->inbox.push_back(line);
+        s_->inbox.push_back(std::move(task));
     }
     s_->wake.notify_one();
     return true;
