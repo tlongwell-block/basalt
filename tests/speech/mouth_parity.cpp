@@ -3,7 +3,8 @@
 //   mouth_parity <speech.basalt> <reference dir> [--wav OUT.wav]
 //
 // The directory is tests/speech/mouth_reference.py's. Prints each stage's relative L2 error and exits 1 when one is above
-// its gate, a token differs or a phrase makes no sound; then speaks phrase 0 and prints the time of a frame of 80 ms.
+// its gate, a token differs, a code falls short of the reference's, the voice does not end where the reference ends it or a
+// phrase makes no sound; then speaks phrase 0 and prints the time of a frame of 80 ms.
 #include <cuda_runtime.h>
 
 #include <algorithm>
@@ -60,6 +61,26 @@ std::vector<int> best(const std::vector<float>& x, size_t rows) {
     return b;
 }
 
+constexpr float kShort = 0.1f;   // the most a picked code may fall short of the reference's, by the reference's logits
+
+/// Holds the codes that `got` picks in each of `rows` rows against `want`'s. They may differ where `want` nearly ties.
+void compare_picks(const char* name, const std::vector<float>& got, const std::vector<float>& want, size_t rows) {
+    if (got.size() != want.size()) return check(false, "the number of logits");
+    const std::vector<int> picked = best(got, rows), right = best(want, rows);
+    const size_t cols = want.size() / rows;
+    size_t differ = 0, worst = 0;
+    float most = 0.f;
+    for (size_t r = 0; r < rows; ++r) {
+        const float lost = want[r * cols + (size_t) right[r]] - want[r * cols + (size_t) picked[r]];
+        differ += picked[r] != right[r];
+        if (lost > most) most = lost, worst = r;
+    }
+    const bool ok = most < kShort;
+    g_bad += !ok;
+    std::printf("  %-6s %zu of %zu codes differ, at most %.3f below the reference's (row %zu), the most is %.1f%s\n", name, differ,
+                rows, most, worst, kShort, ok ? "" : "   <-- WRONG");
+}
+
 void write_wav(const std::string& path, const std::vector<int16_t>& pcm) {
     std::ofstream f(path, std::ios::binary);
     const auto word = [&](uint32_t v, int bytes) { f.write((const char*) &v, bytes); };
@@ -103,53 +124,68 @@ void check_stages(const core::ModelFile& pack, const std::string& phrase) {
     }
     compare("talk", got, 2e-2);   // int8 weights
 
-    // from the reference's own rows, so each stage's error is its own
-    const DeviceArray<float> hidden = on_card(talk_out.data() + (size_t) (T - 1) * width, width);
-    DeviceArray<float> logits = device_array<float>(head.rows);
-    product(head, hidden.get(), logits.get(), 1, s);
-    std::vector<float> want = read_raw<float>(g_dir + "head.f32");
-    const float end = want.at(2051);
-    want.resize(2048);
-    want.push_back(end);
-    const std::vector<float> first_logits = on_host(logits.get(), head.rows);
-    const double head_error = relative_error(first_logits, want);
-    std::printf("  head   relative L2 error %.2e\n", head_error);
-    check(head_error < 1e-3 && best(first_logits, 1) == best(want, 1), "the first codebook's logits");
-
     const Matrix& voice = w.at("voice.codes");
     const size_t frames = (size_t) voice.rows;
     const std::vector<int> codes(voice.f32(), voice.f32() + frames * Codec::kCodebooks);
     DeviceArray<int> on = device_array<int>(codes.size());
     check_cuda(cudaMemcpy(on.get(), codes.data(), codes.size() * sizeof(int), cudaMemcpyHostToDevice), "cannot copy the codes");
 
+    // the voice's frames stand between its words and the empty frame before phrase 0: each is drawn from the row before
+    // it, and its last row is where the voice ends
+    const int from = T - n - 1 - (int) frames - 1;
+    if (from < 0) throw std::runtime_error("the reference is not of the pack's voice");
+    const auto drawn_from = [&](const std::vector<float>& rows_of) {
+        const auto at = rows_of.begin() + (ptrdiff_t) from * width;
+        std::vector<float> r(at, at + (ptrdiff_t) (frames + 1) * width);
+        r.insert(r.end(), rows_of.end() - width, rows_of.end());
+        return r;
+    };
+    const size_t picks = frames + 2;
+    const auto first_logits = [&](const std::vector<float>& rows_of) {
+        const DeviceArray<float> x_on = on_card(rows_of.data(), rows_of.size()), y = device_array<float>(picks * (size_t) head.rows);
+        product(head, x_on.get(), y.get(), (int) picks, s);
+        return on_host(y.get(), picks * (size_t) head.rows);
+    };
+    // from the reference's own rows, so each stage's error is its own; then from the int8 backbone's, as a frame is drawn
+    const std::vector<float> hidden = drawn_from(talk_out), want = read_raw<float>(g_dir + "head.f32");
+    compare("head", first_logits(hidden), 1e-3);
+    const std::vector<float> got_logits = first_logits(drawn_from(got));
+    compare_picks("first", got_logits, want, picks);
+    const std::vector<int> picked = best(got_logits, picks), right = best(want, picks);
+    size_t missed = 0, early = 0;
+    for (size_t r = 0; r < picks; ++r) {
+        missed += right[r] == Codec::kCodes && picked[r] != Codec::kCodes;
+        early += right[r] != Codec::kCodes && picked[r] == Codec::kCodes;
+    }
+    std::printf("  end    missed %zu, early %zu\n", missed, early);
+    check(missed == 0 && early == 0, "where a phrase ends");
+    check(right[frames] == Codec::kCodes, "the reference does not end this voice, so a missed end would not show");
+
     const Matrix &depth_in = w.at("depth.in"), &depth_head = w.at("depth.head");
     Stack depth(w, "depth", {.rows = 2, .cells = Codec::kCodebooks, .window = Codec::kCodebooks});
     const int entries = audio.rows / Codec::kCodebooks;
-    std::vector<float> depth_got, depth_want, depth_all = read_raw<float>(g_dir + "depth.f32");
+    std::vector<float> depth_got;
     DeviceArray<float> near = device_array<float>(2 * (size_t) width), a = device_array<float>(2 * (size_t) depth.width()),
                        b = device_array<float>(2 * (size_t) depth.width()), row = device_array<float>(Codec::kCodes);
-    check_cuda(cudaMemcpy(near.get(), hidden.get(), (size_t) width * sizeof(float), cudaMemcpyDeviceToDevice), "cannot copy a row");
-    for (int i = 0; i + 1 < Codec::kCodebooks; ++i) {
-        const int t = i == 0 ? 2 : 1;
-        sum_rows(audio.bf16() + (size_t) i * entries * width, on.get() + i, 1, entries, width, near.get() + (size_t) (t - 1) * width, s);
-        product(depth_in, near.get(), a.get(), t, s);
-        depth.run(a.get(), b.get(), t, {i + 2 - t, nullptr}, s);
-        Matrix m = depth_head;
-        m.rows = Codec::kCodes;
-        m.data = m.bf16() + (size_t) i * m.rows * m.cols;
-        product(m, b.get() + (size_t) (t - 1) * depth.width(), row.get(), 1, s);
-        const std::vector<float> h = on_host(row.get(), Codec::kCodes);
-        depth_got.insert(depth_got.end(), h.begin(), h.end());
-        const auto at = depth_all.begin() + (ptrdiff_t) ((size_t) i * (depth_all.size() / 15));
-        depth_want.insert(depth_want.end(), at, at + Codec::kCodes);
+    for (size_t f = 0; f < frames; ++f) {
+        check_cuda(cudaMemcpy(near.get(), hidden.data() + f * (size_t) width, (size_t) width * sizeof(float), cudaMemcpyHostToDevice),
+                   "cannot copy a row");
+        for (int i = 0; i + 1 < Codec::kCodebooks; ++i) {
+            const int t = i == 0 ? 2 : 1;
+            sum_rows(audio.bf16() + (size_t) i * entries * width, on.get() + f * Codec::kCodebooks + i, 1, entries, width,
+                     near.get() + (size_t) (t - 1) * width, s);
+            product(depth_in, near.get(), a.get(), t, s);
+            depth.run(a.get(), b.get(), t, {i + 2 - t, nullptr}, s);
+            Matrix m = depth_head;
+            m.rows = Codec::kCodes;
+            m.data = m.bf16() + (size_t) i * m.rows * m.cols;
+            product(m, b.get() + (size_t) (t - 1) * depth.width(), row.get(), 1, s);
+            const std::vector<float> h = on_host(row.get(), Codec::kCodes);
+            depth_got.insert(depth_got.end(), h.begin(), h.end());
+        }
     }
-    const double depth_error = relative_error(depth_got, depth_want);
-    float lost = 0.f;   // where int8 weights pick another code, what it falls short of the reference's by the reference's logits
-    const std::vector<int> picked = best(depth_got, 15), right = best(depth_want, 15);
-    for (size_t i = 0; i < 15; ++i)
-        lost = std::max(lost, depth_want[i * Codec::kCodes + right[i]] - depth_want[i * Codec::kCodes + picked[i]]);
-    std::printf("  depth  relative L2 error %.2e, the most is 3e-02; best codes at most %.2f below the reference's\n", depth_error, lost);
-    check(depth_error < 3e-2 && lost < 0.25f, "the other codebooks' logits");
+    compare("depth", depth_got, 3e-2);   // int8 weights
+    compare_picks("others", depth_got, read_raw<float>(g_dir + "depth.f32"), frames * (Codec::kCodebooks - 1));
 
     Codec codec(w);
     DeviceArray<int> step = device_array<int>(1);
