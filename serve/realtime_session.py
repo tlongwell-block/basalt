@@ -42,7 +42,8 @@ class Conversation:
         self.pending = {}
         self.lock = threading.RLock()
         self.worker = ThreadPoolExecutor(max_workers=1)
-        self.cancel = WakeEvent()
+        self.cancel = WakeEvent()      # of the turn under way: ends its reply, never its transcription
+        self.closed = threading.Event()
         self.task = None
         self.responding = False
         self.item = self.message = None
@@ -56,6 +57,7 @@ class Conversation:
         self.emit({"type": kind, **fields})
 
     def close(self):
+        self.closed.set()
         self.cancel.set()
         self.worker.shutdown(wait=True, cancel_futures=True)
         if not self.speech.run.ended:
@@ -67,8 +69,6 @@ class Conversation:
             if self.cancel.is_set():
                 return
             self.cancel.set()
-            if self.task:
-                self.task.cancel()
             if self.responding:
                 # A client can supply the precise playback cursor after barge-in.
                 self.message["content"] = ""
@@ -197,10 +197,8 @@ class Conversation:
         try:
             with ThreadPoolExecutor(max_workers=1) as mouth:
                 with self.first(cancel):
-                    if cancel.is_set():
-                        return
                     self.speech.reset_voice()
-                    transcript = self.speech.hear(pcm, cancel, partial=partial) if pcm else None
+                    transcript = self.speech.hear(pcm, self.closed, partial=partial) if pcm else None
                     with self.lock:
                         stream = self.begin_reply(transcript, cancel)
                     if stream is None:
@@ -234,8 +232,6 @@ class Conversation:
                         self.send("response.done", item_id=self.item, status="failed")
 
     def begin_reply(self, transcript, cancel):
-        if cancel.is_set():
-            return
         if transcript is not None:
             self.send("conversation.item.input_audio_transcription.completed", transcript=transcript)
             if not transcript:
@@ -244,6 +240,8 @@ class Conversation:
                 self.history.append(dict(role="tool", tool_call_id=key, content="Cancelled"))
             self.pending.clear()
             self.history.append(dict(role="user", content=transcript))
+        if cancel.is_set():
+            return
         history = [dict(role="system", content=self.settings["instructions"])]
         history.extend(m.copy() for m in self.history if m["role"] != "assistant" or m["content"] or m.get("tool_calls"))
         self.message = dict(role="assistant", content="")
