@@ -388,7 +388,8 @@ class MouthTest(Case):
 
     def test_a_voice_that_does_not_fit_is_refused(self):
         good = self.src.voice
-        for change in ({"codes": [[0] * 15]}, {"codes": [[Breeze.CODES] * 16]}, {"codes": [[-1] * 16]}, {"rms": 0}, {"text": None}):
+        for change in ({"codes": [[0] * 15]}, {"codes": [[Breeze.CODES] * 16]}, {"codes": [[-1] * 16]},
+                       {"codes": [[0.5] * 16]}, {"codes": [[1] * 16, []]}, {"rms": 0}, {"text": None}):
             self.src.voice = {**good, **change}
             with self.subTest(change), self.assertRaises(S.ConvertError):
                 self.build()

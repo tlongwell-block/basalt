@@ -225,9 +225,13 @@ class Mouth:
         """A voice file: {"text", "codes": [frames][16], "rms", "prompt"}: what a reference says, its codes, its level, and
         the instruction phrases are spoken by ("" for none)."""
         v = json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
-        codes = np.array(need(v, "codes", path))
-        if codes.ndim != 2 or codes.shape[1] != CODEBOOKS or codes.min() < 0 or codes.max() >= CODES:
-            raise S.ConvertError(f"{path}: codes are not [frames][{CODEBOOKS}] below {CODES}")
+        codes = need(v, "codes", path)
+        if not isinstance(codes, list) or not codes:
+            raise S.ConvertError(f"{path}: expected voice frames")
+        for frame in codes:
+            if not isinstance(frame, list) or len(frame) != CODEBOOKS or any(
+                    type(code) is not int or not 0 <= code < CODES for code in frame):
+                raise S.ConvertError(f"{path}: expected {CODEBOOKS} integer codes per frame in [0, {CODES})")
         rms = float(need(v, "rms", path))
         if not 0 < rms < 1:
             raise S.ConvertError(f"{path}: a level of {rms}")
@@ -236,7 +240,7 @@ class Mouth:
         self.w.add("speech.voice.prompt", "<bos>[S0]")
         self.w.add("speech.voice.text", need(v, "text", path))
         self.w.add("speech.voice.rms", rms, "f32")
-        self.f32("voice.codes", codes)
+        self.f32("voice.codes", np.asarray(codes))
 
     def tokenizer(self) -> dict:
         rows = self.ck.t["text_encoder.embed_tokens.weight"][3][0]
