@@ -6,8 +6,8 @@ import hashlib
 import http.client
 import json
 from pathlib import Path
-import socket
 import math
+import socket
 import threading
 from time import perf_counter
 import wave
@@ -15,47 +15,66 @@ import wave
 from wsproto import ConnectionType, WSConnection, events
 
 
+class VoiceClient:
+    def __init__(self, sock, port):
+        self.sock = sock
+        self.ws = WSConnection(ConnectionType.CLIENT)
+        self.events = self.read_events()
+        self.write(events.Request(host=f"127.0.0.1:{port}", target="/v1/realtime"))
+
+    def read_events(self):
+        while data := self.sock.recv(65536):
+            self.ws.receive_data(data)
+            yield from self.ws.events()
+        raise RuntimeError("voice connection lost")
+
+    def write(self, event):
+        self.sock.sendall(self.ws.send(event))
+
+    def send(self, kind, **fields):
+        self.write(events.TextMessage(data=json.dumps(dict(type=kind, **fields))))
+
+    def audio(self, pcm):
+        self.send("input_audio_buffer.append", audio=base64.b64encode(pcm).decode())
+
+    def message(self):
+        parts = []
+        for event in self.events:
+            if not isinstance(event, events.TextMessage):
+                raise RuntimeError(f"unexpected WebSocket event {event!r}")
+            parts.append(event.data)
+            if event.message_finished:
+                return json.loads("".join(parts))
+
+
 def voice(port, pcm, ready, stop):
     """Keep reading audio while the text clients run. Record actual overlap."""
-    frames = []
-    ws = WSConnection(ConnectionType.CLIENT)
     with socket.create_connection(("127.0.0.1", port), timeout=60) as sock:
-        def send(kind, **fields):
-            sock.sendall(ws.send(events.TextMessage(data=json.dumps(dict(type=kind, **fields)))))
-
-        sock.sendall(ws.send(events.Request(host=f"127.0.0.1:{port}", target="/v1/realtime")))
-        parts = []
-        while data := sock.recv(65536):
-            ws.receive_data(data)
-            for event in ws.events():
-                if isinstance(event, events.AcceptConnection):
-                    if pcm is None:
-                        sock.sendall(ws.send(events.CloseConnection(code=1000)))
-                        return []
-                    send("session.update", session={"turn_detection": None})
-                    for i in range(0, len(pcm), 32000):
-                        send("input_audio_buffer.append", audio=base64.b64encode(pcm[i:i+32000]).decode())
-                    started = perf_counter()
-                    send("input_audio_buffer.commit")
-                elif isinstance(event, events.TextMessage):
-                    parts.append(event.data)
-                    if not event.message_finished:
-                        continue
-                    row = json.loads("".join(parts))
-                    parts.clear()
-                    if row["type"] == "error":
-                        raise RuntimeError(row)
-                    if row["type"] == "response.output_audio.delta":
-                        frames.append((perf_counter(), len(base64.b64decode(row["delta"])) / 48000))
-                        ready.set()
-                    if row["type"] == "response.done" or stop.is_set():
-                        sock.sendall(ws.send(events.CloseConnection(code=1000)))
-                        return started, frames
-                elif isinstance(event, events.RejectConnection) and pcm is None and event.status_code == 404:
-                    return None
-                else:
-                    raise RuntimeError(f"unexpected WebSocket event {event!r}")
-    raise RuntimeError("voice connection lost")
+        client = VoiceClient(sock, port)
+        reply = next(client.events)
+        if isinstance(reply, events.RejectConnection) and reply.status_code == 404 and pcm is None:
+            return None
+        if not isinstance(reply, events.AcceptConnection):
+            raise RuntimeError(f"unexpected WebSocket response {reply!r}")
+        if pcm is None:
+            client.write(events.CloseConnection(code=1000))
+            return []
+        client.send("session.update", session={"turn_detection": None})
+        for i in range(0, len(pcm), 32000):
+            client.audio(pcm[i:i + 32000])
+        started = perf_counter()
+        client.send("input_audio_buffer.commit")
+        frames = []
+        while True:
+            row = client.message()
+            if row["type"] == "error":
+                raise RuntimeError(row)
+            if row["type"] == "response.output_audio.delta":
+                frames.append((perf_counter(), len(base64.b64decode(row["delta"])) / 48000))
+                ready.set()
+            if row["type"] == "response.done" or stop.is_set():
+                client.write(events.CloseConnection(code=1000))
+                return started, frames
 
 
 def text(port, index, barrier):
@@ -121,12 +140,12 @@ def measure(port, streams, mode, pcm):
         if mode == "talking":
             began, frames = speech.result()
             lead = frames[0][0]
-            gaps = []
+            worst = 0
             for at, duration in frames:
-                gaps.append(max(0, at-lead))
+                worst = max(worst, at - lead)
                 lead = max(at, lead)+duration
             result.update(audio=frames, first_audio_ms=1000*(frames[0][0]-began),
-                          max_audio_gap_ms=1000*max(gaps), concurrent_frames=sum(left <= t <= right for t, _ in frames))
+                          max_audio_gap_ms=1000 * worst, concurrent_frames=sum(left <= t <= right for t, _ in frames))
         return result
 
 
