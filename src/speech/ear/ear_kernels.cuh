@@ -23,7 +23,5 @@ void silu_gate(const float* gu, const float* bias, float* h, int T, int width, v
 /// The middle of the encoder's convolution: g + g_bias [T][2 width] gated to a * sigmoid(b), a depthwise convolution over
 /// kReach rows around each with `taps` [width][kReach] and a zero border, then SiLU of it plus `bias`. out [T][width].
 void gated_reach(const float* g, const float* g_bias, const float* taps, const float* bias, float* out, int T, int width, void* stream);
-/// *token = the index of the largest of n logits, the lowest of equal ones; n when none is a number. n a multiple of 256.
-void best_token(const float* logits, int n, int* token, void* stream);
 
 }  // namespace basalt::speech

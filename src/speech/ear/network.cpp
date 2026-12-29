@@ -6,6 +6,7 @@
 #include <algorithm>
 
 #include "basalt/kernels/dense_ops.hpp"
+#include "basalt/kernels/sampler.hpp"
 #include "basalt/throw.hpp"
 #include "ear_kernels.cuh"
 
@@ -190,7 +191,9 @@ void Network::decode(const int* id, int position, void* stream) {
         feed_forward(l.ff, i + 1 < kTextLayers ? decoder_[i + 1].self.norm : vector("dec.norm", kTextWidth), 1, kTextWidth, kTextFfn, stream);
     }
     product(embedding_, y_.get(), a, 1, stream);
-    best_token(a, kVocab, token_.get(), stream);
+    kernels::SamplerParams likeliest;
+    likeliest.greedy = true;
+    kernels::sample_tokens(a, 1, kVocab, nullptr, 0, likeliest, token_.get(), stream);
 }
 
 }  // namespace basalt::speech::ear

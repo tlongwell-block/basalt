@@ -6,7 +6,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
-#include <limits>
 
 #include "ear_kernels.cuh"
 #include "kernel_rows.hpp"
@@ -115,30 +114,6 @@ void reach(int T, bool timed) {
     if (timed) time("gated_reach", T, (g.size() + want.size()) * sizeof(float), launch);
 }
 
-void best() {
-    const auto token = device_array<int>(1);
-    const auto pick = [&](const Rows& logits, int want, const char* what) {
-        const auto d = up(logits);
-        best_token(d.get(), kVocab, token.get(), nullptr);
-        int got = -1;
-        check_cuda(cudaMemcpy(&got, token.get(), sizeof got, cudaMemcpyDeviceToHost), "copy");
-        bad += got != want;
-        std::printf("%-16s %s: %d%s\n", "best_token", what, got, got == want ? "" : "   <-- WRONG");
-    };
-    const Rows x = random_rows(kVocab, 5.f);
-    pick(x, (int) (std::max_element(x.begin(), x.end()) - x.begin()), "random logits");
-    for (const int at : {0, 255, 256, 9000, kVocab - 1}) {
-        Rows y = x;
-        y[at] = 100.f;
-        pick(y, at, "one large");
-        y[kVocab - 1] = 100.f;
-        pick(y, at, "two equal ones");
-    }
-    pick(Rows(kVocab, std::numeric_limits<float>::quiet_NaN()), kVocab, "no number");
-    const auto d = up(x);
-    time("best_token", 1, kVocab * sizeof(float), [&] { best_token(d.get(), kVocab, token.get(), nullptr); });
-}
-
 }  // namespace
 
 int main() try {
@@ -149,7 +124,6 @@ int main() try {
         rows_alone(T, T == 1 || T == 63);
         reach(T, T == 63);
     }
-    best();
     std::printf(bad ? "%d WRONG\n" : "all ok\n", bad);
     return bad != 0;
 } catch (const std::exception& e) {

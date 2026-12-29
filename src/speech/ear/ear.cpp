@@ -85,7 +85,8 @@ void Ear::State::decode_prompt() {
 void Ear::State::read_token() {
     check_cuda(cudaMemcpyAsync(token.get(), network.token(), sizeof(int), cudaMemcpyDeviceToHost, stream.s), "cannot copy a token");
     stream.wait();
-    if (token[0] < 0 || token[0] >= ear::kVocab) throw_runtime("speech: the speech-to-text model gave no numbers");
+    // the vocabulary spells every byte, so this is no answer: it is what the pick falls back to when no logit is a number
+    if (token[0] == ear::kUnknownToken) throw_runtime("speech: the speech-to-text model gave no numbers");
     said.push_back(token[0]);
 }
 
