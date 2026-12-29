@@ -8,7 +8,6 @@ from types import SimpleNamespace
 from wsproto import events
 
 from serve.engine.process_run import EngineRun
-from serve.handler import serve
 from serve.realtime_session import Conversation, FRAME, MAX_PCM
 from tools.check_realtime import VoiceClient, measure
 from serve.tests.test_mistral5_calls import Base, ONE, TOOLS
@@ -74,15 +73,11 @@ class Socket(VoiceClient):
 
 class TestRealtime(Base):
     def start_server(self, *scripts):
-        svc = self.service(*scripts)
+        self.serve(*scripts)
         self.pipe = Pipe()
         self.engine.speech = self.pipe.run.speech
         self.engine.goes_first = nullcontext
-        self.httpd = serve(svc, port=0)
-        self.addCleanup(self.httpd.server_close)
-        self.addCleanup(self.httpd.shutdown)
         self.port = self.httpd.server_address[1]
-        self.base = f"http://127.0.0.1:{self.port}"
 
     def socket(self):
         sock = socket.create_connection(("127.0.0.1", self.port), timeout=4)
@@ -164,7 +159,6 @@ class TestRealtime(Base):
         c = self.connect("Testing.")
         c.send("input_audio_buffer.append", audio="!")
         self.assertEqual(c.message()["type"], "error")
-        self.pipe.hushed.clear()
         self.pipe.hold = True
         c.send("session.update", session={"turn_detection": None})
         c.commit()
