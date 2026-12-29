@@ -61,18 +61,18 @@ inline void same_alone(const char* what, int T, const Rows& alone, const Rows& a
     ++bad;
 }
 
-/// Prints the time of a launch and the rate at which it moves `bytes`, those of the buffers it reads and writes.
-inline void time(const char* what, int T, size_t bytes, const std::function<void()>& launch) {
+/// Prints the time of a launch in `stream` and the rate at which it moves `bytes`, those of the buffers it reads and writes.
+inline void time(const char* what, int T, size_t bytes, const std::function<void()>& launch, cudaStream_t stream = nullptr) {
     using basalt::speech::check_cuda;
     constexpr int kTimes = 50;
     cudaEvent_t from, to;
     check_cuda(cudaEventCreate(&from), "event");
     check_cuda(cudaEventCreate(&to), "event");
     for (int i = -5; i < kTimes; ++i) {
-        if (i == 0) check_cuda(cudaEventRecord(from), "event");
+        if (i == 0) check_cuda(cudaEventRecord(from, stream), "event");
         launch();
     }
-    check_cuda(cudaEventRecord(to), "event");
+    check_cuda(cudaEventRecord(to, stream), "event");
     check_cuda(cudaEventSynchronize(to), "event");
     float ms = 0;
     check_cuda(cudaEventElapsedTime(&ms, from, to), "event");

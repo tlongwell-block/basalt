@@ -401,7 +401,8 @@ struct Q80 { uint16_t scale; int8_t codes[32]; };
 struct Q81 { uint16_t scale, sum; int8_t codes[32]; };
 static_assert(sizeof(Q80) == 34 && sizeof(Q81) == 36);
 
-void int8_product(const std::string& who, int rows, int cols, std::initializer_list<int> widths) {
+/// `stream` is one of its own, as the product demands; the plain copies wait for it.
+void int8_product(const std::string& who, int rows, int cols, std::initializer_list<int> widths, cudaStream_t stream) {
     const int per_row = cols / 32;
     std::vector<Q80> blocks((size_t) rows * per_row);
     std::uniform_real_distribution<float> scale(1e-4f, 2e-3f);
@@ -427,7 +428,7 @@ void int8_product(const std::string& who, int rows, int cols, std::initializer_l
         const auto dx = up(x), y = device_array<float>((size_t) T * rows);
         const size_t scratch_bytes = product_scratch_bytes(cols, T);
         const auto scratch = device_array<uint8_t>(scratch_bytes);
-        const auto launch = [&] { product(w, dx.get(), y.get(), T, nullptr, scratch.get()); };
+        const auto launch = [&] { product(w, dx.get(), y.get(), T, stream, scratch.get()); };
         launch();
         const Rows got = down(y.get(), (size_t) T * rows);
         // the rows as the kernel rounded them: every value within the rounding of its block's scale
@@ -458,9 +459,9 @@ void int8_product(const std::string& who, int rows, int cols, std::initializer_l
                 want[(size_t) t * rows + r] = (float) sum;
             }
         compare(name.c_str(), T, got, want);
-        product(w, dx.get() + (size_t) (T - 1) * cols, y.get(), 1, nullptr, scratch.get());
+        product(w, dx.get() + (size_t) (T - 1) * cols, y.get(), 1, stream, scratch.get());
         same_alone(name.c_str(), T, down(y.get(), rows), got);
-        time(name.c_str(), T, bytes + (x.size() + want.size()) * sizeof(float) + scratch_bytes, launch);
+        time(name.c_str(), T, bytes + (x.size() + want.size()) * sizeof(float) + scratch_bytes, launch, stream);
     }
 }
 
@@ -530,13 +531,16 @@ int main() try {
     biases(4, 4096, true);
     for (const int T : {1, 1920}) samples(T);
 
-    int8_product("talk qkv", 4096, 2048, {1, 257});
-    int8_product("talk o", 2048, 2048, {1});
-    int8_product("talk gu", 12288, 2048, {1});
-    int8_product("talk down", 2048, 6144, {1, 33});
-    int8_product("depth qkv", 1536, 1024, {1, 2});
-    int8_product("depth gu", 16384, 1024, {1, 2});
-    int8_product("depth down", 1024, 8192, {1, 2});
+    cudaStream_t stream = nullptr;
+    check_cuda(cudaStreamCreate(&stream), "cannot make a stream");
+    int8_product("talk qkv", 4096, 2048, {1, 257}, stream);
+    int8_product("talk o", 2048, 2048, {1}, stream);
+    int8_product("talk gu", 12288, 2048, {1}, stream);
+    int8_product("talk down", 2048, 6144, {1, 33}, stream);
+    int8_product("depth qkv", 1536, 1024, {1, 2}, stream);
+    int8_product("depth gu", 16384, 1024, {1, 2}, stream);
+    int8_product("depth down", 1024, 8192, {1, 2}, stream);
+    (void) cudaStreamDestroy(stream);
 
     std::printf(bad ? "%d WRONG\n" : "all ok\n", bad);
     return bad != 0;

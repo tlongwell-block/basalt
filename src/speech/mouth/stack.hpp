@@ -43,7 +43,7 @@ private:
     const float* norm_ = nullptr;
     DeviceArray<uint16_t> cache_;
     DeviceArray<float> heads_, mixed_, gated_, hidden_;
-    DeviceArray<uint8_t> scratch_;   // the products'
+    DeviceArray<uint8_t> scratch_;   // the Q8_0 products'; null without any
 };
 
 }  // namespace basalt::speech

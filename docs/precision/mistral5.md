@@ -246,6 +246,45 @@ and tightens one comment line in `prompt.cpp`, and merging `main` `2f74f9bdb` mo
 `prompt_products.cpp` (removing the duplicate copy from `prompt_gdp_tc.cpp`); the routed-read path from `769c099dd`
 stays disabled under both `--gpu-mode peer` and `--diag-tier-frozen`.
 
+## Speech
+
+A [speech pack](../realtime.md#build-a-speech-pack) is optional and leaves the text model's numbers as they are above. Its own
+weights are rounded once, from the BF16 checkpoints.
+
+| Part | Format |
+| --- | --- |
+| Voice: backbone and depth decoder projections | Q8_0, split into code and scale planes at load without a second rounding; the input rows are rounded to q8_1 once a product |
+| Voice: text encoder, embeddings, output heads | BF16 as stored |
+| Voice: codec, norms; the voice detector | F32 |
+| Transcriber projections | BF16 as stored |
+| Transcriber norms, biases, convolutions | F32 |
+| Attention caches of all of them | FP16 |
+
+Int8 keeps the voice out of the text streams' way: its weights are read from VRAM for every 80 ms of sound. On an RTX 5090 at
+400 W the median 80 ms frame takes 10.8 ms. With BF16 weights, and narrower GPU blocks for single rows, it took 15.8 ms.
+
+**Cost, stage by stage.** `mouth_parity` runs each stage on the reference implementation's own inputs for one phrase:
+
+| Stage | Relative L2 error | Gate |
+| --- | --- | --- |
+| Text encoder (BF16) | 3.5e-4 | 1e-2 |
+| Backbone (Q8_0) | 8.5e-3 | 2e-2 |
+| Depth decoder (Q8_0) | 1.3e-2 | 3e-2 |
+| Codec | 1.8e-5 | 1e-2 |
+
+Where the int8 depth decoder's best code differs from the reference's, the reference scores the two at most 0.02 apart.
+
+**Cost in the words spoken.** 40 English sentences, six samplings each, spoken from a BF16 pack and from the int8 pack and
+transcribed by the pack's own transcriber:
+
+| Pack | Sentences with an error | Error in the first word | Wrong words |
+| --- | --- | --- | --- |
+| BF16 | 4 of 240 | 3 of 240 | 13 of 2,934 |
+| Q8_0 | 7 of 240 | 5 of 240 | 10 of 2,934 |
+
+These counts are too small to tell the two apart. They measure whether the words are right, not how the voice sounds, and
+cover one voice in one language.
+
 ## Reproduce
 
 ```sh

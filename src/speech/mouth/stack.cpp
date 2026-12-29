@@ -56,7 +56,11 @@ Stack::Stack(const Weights& weights, const std::string& name, const StackPlan& p
     mixed_ = device_array<float>((size_t) plan.rows * first.o->cols);
     gated_ = device_array<float>((size_t) plan.rows * 2 * ffn_);
     hidden_ = device_array<float>((size_t) plan.rows * ffn_);
-    scratch_ = device_array<uint8_t>(product_scratch_bytes(std::max({width_, first.o->cols, ffn_}), plan.rows));
+    int widest = 0;
+    for (const Layer& l : layers_)
+        for (const Matrix* m : {l.qkv, l.o, l.gu, l.down})
+            if (m->q8()) widest = std::max(widest, m->cols);
+    if (widest) scratch_ = device_array<uint8_t>(product_scratch_bytes(widest, plan.rows));
 }
 
 void Stack::run(float* x, float* out, int T, Position pos, void* stream) {

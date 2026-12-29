@@ -93,11 +93,12 @@ __global__ void __launch_bounds__(1024) prepare_heads_k(float* qkv, const float*
     }
 }
 
-// a block a row and head: each warp takes every 32nd position, its own running softmax, and the first warp merges them
-template <int D>
-__global__ void __launch_bounds__(1024) attend_k(const float* qkv, const __half* kc, const __half* vc, HeadShape s,
+// a block a row and head: each of W warps takes every W-th position, its own running softmax, and the first D threads merge them
+template <int D, int W>
+__global__ void __launch_bounds__(32 * W) attend_k(const float* qkv, const __half* kc, const __half* vc, HeadShape s,
                                                 Position pos, int T, float* out) {
-    constexpr int V = D / 32, W = 32;
+    constexpr int V = D / 32;
+    static_assert(32 * W >= D);
     __shared__ float top[W], mass[W], part[W][D];
     const int t = blockIdx.y, h = blockIdx.x, lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
     const int p = at(pos) + t;
@@ -268,7 +269,14 @@ void prepare_heads(float* qkv, const float* q_norm, const float* k_norm, float e
 }
 void attend(const float* qkv, const uint16_t* k, const uint16_t* v, HeadShape s, Position pos, int T, float* out, void* stream) {
     with_width(s.head_dim, [&](auto d) {
-        attend_k<d()><<<dim3((unsigned) s.heads, (unsigned) T), 1024, 0, on(stream)>>>(qkv, (const __half*) k, (const __half*) v, s, pos, T, out);
+        const dim3 grid((unsigned) s.heads, (unsigned) T);
+        const auto launch = [&](auto warps) {
+            attend_k<d(), warps()><<<grid, 32 * warps(), 0, on(stream)>>>(qkv, (const __half*) k, (const __half*) v, s, pos, T, out);
+        };
+        // a windowed model mostly runs a row at a time, which leaves the card to a few wide blocks; without a window every
+        // row runs at once, and narrow blocks fill the card better
+        if (s.window) launch(std::integral_constant<int, 32>{});
+        else launch(std::integral_constant<int, 8>{});
     });
     check("attend");
 }
