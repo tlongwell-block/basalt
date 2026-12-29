@@ -471,6 +471,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 self._drain_body()
                 return self._json(404, {"error": {"message": "not found"}})
             if path == "/v1/realtime":
+                self.protocol_version = "HTTP/1.1"          # WebSocket clients cannot read a 1.0 refusal
                 if not self._authorized():
                     return
                 origin = self.headers.get("Origin")

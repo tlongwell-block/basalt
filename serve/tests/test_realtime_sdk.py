@@ -6,7 +6,7 @@ import pytest
 from serve.tests import test_realtime as rt
 
 openai = pytest.importorskip("openai")
-pytest.importorskip("websockets")
+websockets = pytest.importorskip("websockets")
 schema = pytest.importorskip("pydantic").TypeAdapter(pytest.importorskip("openai.types.realtime").RealtimeServerEvent)
 
 
@@ -27,6 +27,9 @@ def test_sdk_audio_tools_and_text():
             with client.realtime.connect(model="m5") as ws:
                 session = until(ws, "session.created").session
                 assert session.audio.input.format.rate == 24000
+                with pytest.raises(websockets.InvalidStatus) as busy:
+                    client.realtime.connect(model="m5").enter()
+                assert busy.value.response.status_code == 409
                 tools = [dict(type="function", **t["function"]) for t in rt.TOOLS]
                 pcm = {"type": "audio/pcm", "rate": 24000}
                 ws.session.update(session={"type": "realtime", "tools": tools, "output_modalities": ["audio"],
