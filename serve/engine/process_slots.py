@@ -1,6 +1,7 @@
 """The engine's slots: releasing one when its request is done, the batch's bookkeeping, holds, and picking a slot."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 import queue
 import threading
 import time
@@ -318,10 +319,24 @@ class EngineSlots:
                     f.available = max(f.available, count)
             self.slot_cv.notify_all()
 
+    @contextmanager
+    def goes_first(self, cancel):
+        """The request with this `cancel` goes first, and until this ends no other starts a prompt read: reads run back to
+        back, and one that someone listens to would wait for them all."""
+        with self.slot_cv:
+            self.first = cancel
+        try:
+            yield
+        finally:
+            with self.slot_cv:
+                self.first = None
+                self.slot_cv.notify_all()
+
     def _take_control(self, cancel, plen: int, after_epoch: int | None = None, asked=None):
         """Wait for the control lines, yielding None heartbeats; False when cancelled. `plen`: the tokens left to read, the
         whole prompt while the engine has not answered (`asked`, its key in held_tokens). `after_epoch`: this read gave way.
-        Requests under half its length pass it; longer ones wait for it, so long reads do not take turns."""
+        Requests under half its length pass it; longer ones wait for it, so long reads do not take turns. All wait for the
+        request that goes first, except with every slot taken: it may need one that a request waiting here holds."""
         entry = [plen, int(after_epoch is not None), asked, plen]
 
         def shorter() -> bool:      # a much shorter request waits (slot_cv held)
@@ -329,6 +344,12 @@ class EngineSlots:
 
         def gave_way() -> bool:     # a read this request may not pass waits (slot_cv held)
             return not entry[1] and self._behind_read(entry[0])
+
+        def goes_later() -> bool:   # another goes first (slot_cv held)
+            first = getattr(self, "first", None)
+            if first is cancel:
+                return False
+            return (first is not None and not all(self.slot_busy)) or shorter() or gave_way()
         with self.slot_cv:
             self.waiting += 1
             if asked is not None:
@@ -348,7 +369,7 @@ class EngineSlots:
                 if turn and self.ctl.acquire(timeout=0.5):
                     # a much shorter waiting request goes first: a decoder asking again is not held behind long reads
                     with self.slot_cv:
-                        behind = shorter() or gave_way()
+                        behind = goes_later()
                     if self.alive() and not getattr(self, "starting", False) and not behind:
                         acquired = True
                         break

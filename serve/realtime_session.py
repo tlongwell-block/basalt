@@ -1,7 +1,7 @@
 """Conversation state. The socket owns the microphone and can cancel either worker."""
 import base64
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import ExitStack, closing, nullcontext
 import json
 import re
 import threading
@@ -32,8 +32,8 @@ def phrase_end(text):
 
 
 class Conversation:
-    def __init__(self, speech, mic, generate, emit):
-        self.speech, self.mic = speech, mic
+    def __init__(self, speech, mic, generate, emit, first=nullcontext):
+        self.speech, self.mic, self.first = speech, mic, first
         self.generate, self.emit = generate, emit
         self.settings = {"instructions": "Speak naturally and concisely.", "tools": [],
                          "turn_detection": {"type": "server_vad"}}
@@ -196,7 +196,9 @@ class Conversation:
             if cancel.is_set():
                 raise InterruptedError
 
+        first = ExitStack()     # ahead of other prompts until the reply is written: one read late in it would be heard
         try:
+            first.enter_context(self.first(cancel))
             check()
             self.speech.reset_voice()
             if pcm:
@@ -242,6 +244,7 @@ class Conversation:
                             if not phrase.strip():
                                 continue
                             futures.append(mouth.submit(self.say, phrase, cancel))
+                first.close()
                 if text.strip():
                     futures.append(mouth.submit(self.say, text, cancel))
                 for future in futures:
@@ -264,6 +267,8 @@ class Conversation:
                     if self.responding:
                         self.responding = False
                         self.send("response.done", item_id=self.item, status="failed")
+        finally:
+            first.close()
 
     def say(self, phrase, cancel):
         if cancel.is_set():

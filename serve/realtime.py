@@ -65,14 +65,14 @@ def upgrade(handler, router):
             return chat(router, svc, session, history, tools, cancel)
 
         with run.speech.operation() as mic:
-            exchange(handler, ws, run.speech, mic, generate)
+            exchange(handler, ws, run.speech, mic, generate, svc.engine.goes_first)
     except (OSError, ProtocolError, RuntimeError, ValueError):
         return
     finally:
         run.speech.owner.release()
 
 
-def exchange(handler, ws, speech, mic, generate):
+def exchange(handler, ws, speech, mic, generate, first):
     lock = threading.Lock()
 
     def send(event):
@@ -82,7 +82,7 @@ def exchange(handler, ws, speech, mic, generate):
     def emit(data):
         send(events.TextMessage(data=json.dumps(data)))
 
-    voice = Conversation(speech, mic, generate, emit)
+    voice = Conversation(speech, mic, generate, emit, first)
     try:
         send(events.AcceptConnection())
         emit({"type": "session.created", "session": voice.settings})

@@ -196,6 +196,7 @@ class ProcessEngine(EngineProgress, EngineControl, EngineSlots, EngineBatch, Eng
         self.admitting = 0
         self.wait_lens: list[list[int]] = []        # the tokens each has left to read
         self.ctl_epoch = 0                          # times ctl was taken
+        self.first = None                           # the `cancel` of the request that goes first (goes_first)
         self.ctl = threading.Lock()                 # one admission or solo request at a time
         self.admission = AdmissionQueue()           # requests waiting for a free slot
         self.prompt_lock = threading.Lock()         # one held prompt asked at a time: its answers come in order

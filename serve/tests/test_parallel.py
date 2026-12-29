@@ -733,6 +733,38 @@ class ParallelService(ParallelCase):
         self.assertEqual(self.control_order([("gave way", 2800, True), ("half", 1200, True), ("new", 1300, False)]),
                          ["half", "new", "gave way"])
 
+    def test_the_request_that_goes_first_passes_all_and_holds_new_reads(self):
+        self.start(2)
+        e, first, got = self.engine, threading.Event(), []
+
+        def take(name, plen, cancel):
+            for _ in e._take_control(cancel, plen):
+                pass
+            got.append(name)
+            e._release_control()
+
+        def run(name, plen, cancel=None):
+            th = threading.Thread(target=take, args=(name, plen, cancel or threading.Event()))
+            th.start()
+            return th
+        with e.goes_first(first):
+            waits = run("short", 10)
+            run("first", 3000, first).join(5)
+            waits.join(0.7)
+            self.assertEqual(got, ["first"])        # though it is longer, and the other still waits
+            with e.slot_cv:                         # every slot taken: the first may need the one a waiting request holds
+                e.slot_busy[:] = [True, True]
+                e.slot_cv.notify_all()
+            waits.join(5)
+            self.assertEqual(got, ["first", "short"])
+            with e.slot_cv:
+                e.slot_busy[:] = [False, False]
+            waits = run("later", 10)
+            waits.join(0.7)
+            self.assertEqual(got, ["first", "short"])
+        waits.join(5)
+        self.assertEqual(got, ["first", "short", "later"])
+
     def test_a_request_waiting_for_a_slot_leaves_the_control_lines(self):
         """Every slot is taken: the request waits for one without holding the control lines (a read that gave way
         waits in its slot for them), and runs once a slot frees."""

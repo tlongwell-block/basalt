@@ -1,6 +1,7 @@
 """Socket through normal chat admission, with speech replies on the engine pipe."""
 import base64
 from collections import deque
+from contextlib import contextmanager, nullcontext
 import json
 import socket
 import threading
@@ -88,6 +89,7 @@ class TestRealtime(Base):
         svc = self.service(*scripts)
         self.pipe = Pipe()
         self.engine.speech = self.pipe.run.speech
+        self.engine.goes_first = nullcontext
         self.httpd = serve(svc, port=0)
         self.addCleanup(self.httpd.server_close)
         self.addCleanup(self.httpd.shutdown)
@@ -193,6 +195,7 @@ class TestRealtime(Base):
         self.engine.delay = 0.002
         self.pipe = Pipe()
         self.engine.speech = self.pipe.run.speech
+        self.engine.goes_first = nullcontext
         server = serve(svc, port=0)
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
@@ -305,5 +308,37 @@ def test_only_forced_audio_cut_is_partial():
             voice.commit()
             voice.task.result(timeout=2)
             assert pipe.heard[-1] == (MAX_PCM, [])
+        finally:
+            voice.close()
+
+
+def test_reply_goes_first_until_it_is_written():
+    from serve.realtime_session import Conversation
+    pipe = Pipe()
+    pipe.hold = True        # the mouth is still speaking when the text ends
+    seen, left = [], threading.Event()
+
+    @contextmanager
+    def first(cancel):
+        seen.append((cancel is voice.cancel, len(pipe.heard)))
+        try:
+            yield
+        finally:
+            left.set()
+
+    def generate(*_):
+        yield SimpleNamespace(kind="content", text="One. ")
+        assert not left.is_set()
+    with pipe.run.speech.operation() as key:
+        voice = Conversation(pipe.run.speech, key, generate, lambda _: None, first)
+        try:
+            voice.start(bytes(1024))
+            assert left.wait(2)
+            assert seen == [(True, 0)]
+            assert not voice.task.done()
+            left.clear()
+            voice.generate = lambda *_: iter([None])     # a turn that fails gives its place up too
+            voice.start(bytes(1024))
+            assert left.wait(2)
         finally:
             voice.close()
