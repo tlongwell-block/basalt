@@ -1,10 +1,10 @@
 """The text-to-speech model of a speech pack: a Breeze checkpoint as the tensors src/speech/mouth reads.
 
 Matrices keep the checkpoint's BF16 or F32 values, except the layers of the two transformers that run at every frame,
-which are rounded to Q8_0. What the engine would redo at every frame is done once here: a
-layer's queries, keys and values are one matrix, its gate and up projections another; the codec's codebooks are
-multiplied through their projections, its layer scales into the matrices before them; a convolution's weight is laid out
-[outputs][taps][inputs], oldest tap first, so that it is a matrix over its last inputs side by side.
+which are rounded to Q8_0. What the engine would redo at every frame is done once here: a layer's queries, keys and values
+are one matrix, its gate and up projections another; the codec's codebooks are multiplied through their projections, its
+layer scales into the matrices before them; a convolution's weight is laid out [outputs][taps][inputs], oldest tap first, so
+that it is a matrix over its last inputs side by side.
 """
 from __future__ import annotations
 
