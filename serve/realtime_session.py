@@ -120,6 +120,7 @@ class Conversation:
             self.send("response.output_item.done", response_id=self.response_id, output_index=len(output), item=item)
             output.append(item)
         self.send("response.done", response=dict(id=self.response_id, object="realtime.response", status=status, output=output))
+
     def audio_item(self, status):
         return dict(type="message", role="assistant", id=self.item, status=status,
                     content=[dict(type="output_audio", transcript=self.message["content"])])
