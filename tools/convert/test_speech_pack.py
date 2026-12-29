@@ -490,6 +490,14 @@ class VadTest(Case):
         self.close(np.concatenate([x, h]) @ t["cell"] + t["cell.bias"],
                    w["lstm_cell.weight_ih"] @ x + w["lstm_cell.bias_ih"] + w["lstm_cell.weight_hh"] @ h + w["lstm_cell.bias_hh"])
 
+    def test_short_bias_cannot_broadcast_over_the_cell(self):
+        path = self.dir / "vad.safetensors"
+        w = silero(path)
+        w.add("F32", "lstm_cell.bias_ih", 1)
+        w.write(path)
+        with self.assertRaisesRegex(S.ConvertError, "bias_ih"):
+            speech_vad.build(str(path))
+
     def test_another_shape_is_refused(self):
         with mock.patch.dict(speech_vad.SHAPES, {"conv1.weight": [128, 65, 3]}):
             silero(self.dir / "vad.safetensors")                                   # the 8 kHz network's
