@@ -2,7 +2,8 @@
 
 The [Mistral 5 Nano](models/mistral5.md) server can transcribe speech and
 speak its replies alongside ordinary text requests. The WebSocket implements
-a subset of the realtime protocol.
+the audio and function-call subset of the OpenAI Realtime protocol. Both
+directions use mono signed 16-bit little-endian PCM at 24 kHz.
 
 ## Build a speech pack
 
@@ -67,27 +68,57 @@ conversation ends. With manual input, send any event or a ping before then.
 
 ## A turn
 
-1. Wait for `session.created`. Send `session.update` with a `session` object
-   to change `instructions`, `tools` (chat function declarations) or
-   `turn_detection` (default `{"type":"server_vad"}`, or null for manual).
-2. Send `input_audio_buffer.append` with `audio` containing base64 mono
-   signed little-endian 16-bit PCM at 16 kHz. The server feeds the detector
-   in 512-sample frames. Speech starts after two voiced frames and ends
-   after eight quiet frames. It commits automatically at the end or after
-   30 seconds. Manual input needs `input_audio_buffer.commit` and has the
-   same duration limit. Use `input_audio_buffer.clear` to discard input.
-3. A commit starts transcription and a reply automatically. Read
-   `conversation.item.input_audio_transcription.completed` for the transcript.
-   Empty speech produces no reply. Track the `item_id` in `response.created`.
-   Play `response.output_audio.delta` events in order. Their `delta` is
-   base64 mono PCM16LE at **24 kHz**. Each completed phrase has a
-   `response.output_audio_transcript.delta` with its text and cumulative
-   `audio_end_ms`. A `response.done` ends generation. Playback may still be
-   in progress. Reconnect after a server restart or a full conversation.
+The official Python SDK can use the same base URL and key as chat. This
+example takes raw 24 kHz PCM on disk and writes the assistant's audio to a
+second file. Set `OPENAI_API_KEY` and substitute your port and model name.
+
+
+```python
+import base64
+from openai import OpenAI
+
+with OpenAI(base_url="http://127.0.0.1:8080/v1") as client:
+    with client.realtime.connect(model="voice") as ws:
+        ws.session.update(session={"type": "realtime", "audio": {"input": {"turn_detection": None}}})
+        with open("question.pcm", "rb") as mic:
+            while block := mic.read(48000):
+                ws.input_audio_buffer.append(audio=base64.b64encode(block).decode())
+        ws.input_audio_buffer.commit()
+        ws.response.create()
+        with open("answer.pcm", "wb") as speaker:
+            for event in ws:
+                if event.type == "error":
+                    raise RuntimeError(event.error.message)
+                if event.type == "response.output_audio.delta":
+                    speaker.write(base64.b64decode(event.delta))
+                if event.type == "response.done":
+                    break
+```
+
+
+1. Read `session.created`. A `session.update` can set `instructions`, flat
+   function declarations in `tools` (type, name, description, parameters)
+   and `audio.input.turn_detection`. Output is audio with a transcript. The
+   voice comes from the pack. Both formats are `{"type":"audio/pcm","rate":24000}`.
+2. Send `input_audio_buffer.append` with base64 PCM in `audio`. The server
+   resamples continuously to 16 kHz for the detector and transcriber. With
+   the default `{"type":"server_vad"}`, speech starts after two voiced
+   32 ms frames and ends after eight quiet frames. The server commits and
+   replies automatically, splitting continuous speech every 30 seconds.
+   With null turn detection, commit at most 30 seconds at a time with
+   `input_audio_buffer.commit`, then send `response.create` to request a reply.
+   Use `input_audio_buffer.clear` to discard uncommitted audio.
+3. Match `input_audio_buffer.committed` to
+   `conversation.item.input_audio_transcription.completed` by `item_id`.
+   Track `response.id` in `response.created`. Play each
+   `response.output_audio.delta` in order and keep its `item_id` for
+   truncation. Completed phrases have `response.output_audio_transcript.delta`
+   events with cumulative `audio_end_ms`. Check `response.status` in
+   `response.done`. Playback may still be in progress.
 4. On `input_audio_buffer.speech_started` or manual interruption, stop local
    playback and discard queued samples. Send `response.cancel` for manual
    cancellation. Before committing new speech send
-   `{"type":"conversation.item.truncate","item_id":"…","audio_end_ms":420}`
+   `{"type":"conversation.item.truncate","item_id":"…","content_index":0,"audio_end_ms":420}`
    with the **played** duration of the interrupted item. Only whole phrases
    ending within that duration survive. An interrupted generation without
    a cursor contributes no speech. Completed replies count as fully heard
@@ -100,6 +131,7 @@ conversation ends. With manual input, send any event or a ping before then.
    `output`. Send `response.create` once after all results to resume.
    New speech abandons unresolved calls. Invalid events return `error`.
 
+The punctuation `。！？` ends a phrase even without following spaces.
 Long sentences split at a comma, then whitespace, then a Unicode character
 boundary. Each phrase uses at most 192 UTF-8 bytes before token merging.
 Use a pack whose speaker and style prefix fits the remaining 64 tokens.
@@ -115,7 +147,7 @@ of modes at each stream count. Compare stock and candidate without speech
 first, then compare unloaded with idle and idle with talking. Record the
 launch command and engine placement log alongside each JSON result.
 
-Use a public or synthetic mono WAV asking for a sustained spoken explanation.
+Use a public or synthetic 24 kHz mono PCM16 WAV asking for a sustained spoken explanation.
 The talking run starts concurrent text requests at first audio. Inspect the
 audio timestamps and common text interval. Discard trials without sustained
 overlap. Client chunk gaps measure delivery, not individual token times.

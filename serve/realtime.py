@@ -15,6 +15,7 @@ from serve.realtime_session import Conversation
 
 def chat(router, svc, session, history, tools, cancel):
     """Use normal admission, chat rendering, grammar, slot affinity and parsed events."""
+    tools = [dict(type="function", function={k: v for k, v in tool.items() if k != "type"}) for tool in tools]
     req = {"messages": history, "tools": tools, "reasoning_effort": "none"}
     messages, offered, kw = svc.dialect.openai_to_messages(req)
     prompt_tools, offered, _ = svc.chat_tools(None, offered, tools)
@@ -81,7 +82,7 @@ def exchange(handler, ws, speech, generate, first):
 
     with speech.operation() as mic, closing(Conversation(speech, mic, generate, emit, first)) as voice:
         send(events.AcceptConnection())
-        emit({"type": "session.created", "session": voice.settings})
+        voice.send("session.created", session=voice.session())
         text = bytearray()
         while data := handler.rfile.read1(16384):
             with lock:
@@ -105,5 +106,5 @@ def exchange(handler, ws, speech, generate, first):
                         try:
                             voice.handle(json.loads(text.decode()))
                         except (ValueError, TypeError, KeyError, RecursionError):
-                            emit({"type": "error", "error": {"message": "invalid realtime event"}})
+                            voice.send("error", error={"type": "invalid_request_error", "message": "invalid realtime event"})
                         text.clear()

@@ -9,11 +9,13 @@ import threading
 import uuid
 
 from serve.engine.process_control import WakeEvent
+from serve.realtime_audio import Microphone
 
 
 FRAME = 512 * 2
 MAX_PCM = 30 * 16000 * 2
-END = re.compile(r"""[.!?]+["'”’)]*(?=\s)""")
+PCM = {"type": "audio/pcm", "rate": 24000}
+END = re.compile(r"""[.!?]+["'”’)]*(?=\s)|[。！？]+[」』”’）]*""")
 
 
 def phrase_end(text):
@@ -38,6 +40,12 @@ class Conversation:
         self.generate, self.emit = generate, emit
         self.settings = {"instructions": "Speak naturally and concisely.", "tools": [],
                          "turn_detection": {"type": "server_vad"}}
+        self.session_id = uuid.uuid4().hex
+        self.input_id = uuid.uuid4().hex
+        self.microphone = Microphone()
+        self.elapsed = 0
+        self.manual = None
+        self.heard = None
         self.history = []
         self.pending = {}
         self.lock = threading.RLock()
@@ -54,7 +62,67 @@ class Conversation:
         self.quiet = self.voiced = 0
 
     def send(self, kind, **fields):
-        self.emit({"type": kind, **fields})
+        self.emit({"type": kind, "event_id": uuid.uuid4().hex, **fields})
+
+    def session(self):
+        return dict(id=self.session_id, object="realtime.session", type="realtime", output_modalities=["audio"],
+                    instructions=self.settings["instructions"], tools=self.settings["tools"],
+                    audio={"input": {"format": PCM, "turn_detection": self.settings["turn_detection"]},
+                           "output": {"format": PCM}})
+
+    def configure(self, update):
+        if not isinstance(update, dict) or update.get("type", "realtime") != "realtime":
+            raise ValueError
+        if update.get("output_modalities", ["audio"]) != ["audio"] or update.get("tool_choice", "auto") != "auto":
+            raise ValueError
+        if update.keys() - {"type", "audio", "output_modalities", "tools", "tool_choice", "instructions"}:
+            raise ValueError
+        audio = update.get("audio", {})
+        if not isinstance(audio, dict) or audio.keys() - {"input", "output"}:
+            raise ValueError
+        for side, spec in audio.items():
+            allowed = {"format", "turn_detection"} if side == "input" else {"format"}
+            if not isinstance(spec, dict) or spec.keys() - allowed or spec.get("format", PCM) != PCM:
+                raise ValueError
+        detection = audio.get("input", {}).get("turn_detection", self.settings["turn_detection"])
+        instructions = update.get("instructions", self.settings["instructions"])
+        tools = update.get("tools", self.settings["tools"])
+        if not isinstance(instructions, str) or detection not in (None, {"type": "server_vad"}):
+            raise ValueError
+        if not isinstance(tools, list) or not all(isinstance(t, dict) and t.get("type") == "function"
+                                                  and isinstance(t.get("name"), str) for t in tools):
+            raise ValueError
+        if detection != self.settings["turn_detection"]:
+            self.reset()
+        self.settings = dict(instructions=instructions, tools=tools, turn_detection=detection)
+        self.send("session.updated", session=self.session())
+
+    def finish(self, status, calls=()):
+        self.responding = False
+        output = []
+        if self.audio_started:
+            common = dict(response_id=self.response_id, item_id=self.item, output_index=0, content_index=0)
+            self.send("response.output_audio.done", **common)
+            self.send("response.output_audio_transcript.done", transcript=self.message["content"], **common)
+            self.send("response.content_part.done", part=dict(type="audio", transcript=self.message["content"]), **common)
+            item = self.audio_item("completed" if status == "completed" else "incomplete")
+            self.send("response.output_item.done", response_id=self.response_id, output_index=0, item=item)
+            output.append(item)
+        for call in calls:
+            key = call["id"]
+            self.pending[key] = call
+            item = dict(type="function_call", id=uuid.uuid4().hex, call_id=key, **call["function"])
+            self.send("response.output_item.added", response_id=self.response_id, output_index=len(output),
+                      item=dict(item, arguments="", status="in_progress"))
+            self.send("response.function_call_arguments.done", response_id=self.response_id, output_index=len(output),
+                      item_id=item["id"], call_id=key, **call["function"])
+            item["status"] = "completed"
+            self.send("response.output_item.done", response_id=self.response_id, output_index=len(output), item=item)
+            output.append(item)
+        self.send("response.done", response=dict(id=self.response_id, object="realtime.response", status=status, output=output))
+    def audio_item(self, status):
+        return dict(type="message", role="assistant", id=self.item, status=status,
+                    content=[dict(type="output_audio", transcript=self.message["content"])])
 
     def close(self):
         self.closed.set()
@@ -72,9 +140,7 @@ class Conversation:
             if self.responding:
                 # A client can supply the precise playback cursor after barge-in.
                 self.message["content"] = ""
-                self.responding = False
-                self.send("output_audio_buffer.cleared", item_id=self.item)
-                self.send("response.done", item_id=self.item, status="cancelled")
+                self.finish("cancelled")
 
     def handle(self, event):
         if not isinstance(event, dict):
@@ -84,26 +150,19 @@ class Conversation:
             pcm = base64.b64decode(event["audio"], validate=True)
             if len(pcm) % 2:
                 raise ValueError
-            self.append(pcm)
+            self.append(self.microphone.convert(pcm))
             return
         with self.lock:
             if kind == "session.update":
-                settings = self.settings | event["session"]
-                if (not isinstance(settings["instructions"], str) or not isinstance(settings["tools"], list)
-                        or settings["turn_detection"] not in (None, {"type": "server_vad"})):
-                    raise ValueError
-                if set(settings) != set(self.settings):
-                    raise ValueError
-                if settings["turn_detection"] != self.settings["turn_detection"]:
-                    self.reset()
-                self.settings = settings
-                self.send("session.updated", session=settings)
+                self.configure(event["session"])
             elif kind == "input_audio_buffer.commit":
                 self.commit()
             elif kind == "input_audio_buffer.clear":
                 self.reset()
                 self.send("input_audio_buffer.cleared")
             elif kind == "response.cancel":
+                if event.get("response_id") and (not self.responding or event["response_id"] != self.response_id):
+                    raise ValueError
                 self.interrupt()
             elif kind == "conversation.item.truncate":
                 ms = event["audio_end_ms"]
@@ -114,7 +173,7 @@ class Conversation:
                 while self.playback and self.playback[-1][0] > ms * 24:
                     self.playback.pop()
                 self.update_transcript()
-                self.send("conversation.item.truncated", item_id=self.item, audio_end_ms=ms)
+                self.send("conversation.item.truncated", item_id=self.item, content_index=0, audio_end_ms=ms)
             elif kind == "conversation.item.create":
                 item = event["item"]
                 if (item["type"] != "function_call_output" or item["call_id"] not in self.pending
@@ -124,14 +183,16 @@ class Conversation:
                 del self.pending[item["call_id"]]
                 self.send("conversation.item.created", item=item)
             elif kind == "response.create":
-                if self.responding or self.pending or not self.history or self.history[-1]["role"] != "tool":
+                if self.responding or not (self.manual or (not self.pending and self.history and self.history[-1]["role"] == "tool")):
                     raise ValueError
-                self.start(None)
+                self.start(None, require=self.manual)
+                self.manual = None
             else:
                 raise ValueError
 
     def reset(self):
         self.speech.send("HUSH", self.mic)
+        self.microphone = Microphone()
         self.tail.clear()
         self.buffer.clear()
         self.started = False
@@ -148,6 +209,7 @@ class Conversation:
         while len(self.tail) >= FRAME:
             frame = bytes(self.tail[:FRAME])
             del self.tail[:FRAME]
+            self.elapsed += 32
             active = self.speech.listen(self.mic, frame) >= 0.5
             self.buffer.extend(frame)
             self.voiced = self.voiced + 1 if active else 0
@@ -157,10 +219,11 @@ class Conversation:
                 if self.voiced >= 2:
                     self.started = True
                     with self.lock:
-                        self.send("input_audio_buffer.speech_started")
+                        self.send("input_audio_buffer.speech_started", item_id=self.input_id,
+                                  audio_start_ms=self.elapsed - len(self.buffer) // 32)
                         self.interrupt()
             elif self.quiet >= 8 or len(self.buffer) >= MAX_PCM:
-                self.send("input_audio_buffer.speech_stopped")
+                self.send("input_audio_buffer.speech_stopped", item_id=self.input_id, audio_end_ms=self.elapsed)
                 self.commit(automatic=True)
 
     def commit(self, automatic=False):
@@ -184,23 +247,34 @@ class Conversation:
             self.tail.clear()
         self.started = False
         self.quiet = self.voiced = 0
-        self.send("input_audio_buffer.committed")
-        self.start(pcm, partial=partial)
+        self.manual = None if automatic else self.input_id
+        self.send("input_audio_buffer.committed", item_id=self.input_id)
+        self.start(pcm, partial=partial, reply=automatic)
+        self.input_id = uuid.uuid4().hex
+        if not automatic:
+            self.microphone = Microphone()
 
-    def start(self, pcm, *, partial=False):
+    def start(self, pcm, *, partial=False, reply=True, require=None):
         with self.lock:
             self.interrupt()
             self.cancel = WakeEvent()
-            self.task = self.worker.submit(self.respond, pcm, self.cancel, partial)
+            self.task = self.worker.submit(self.respond, pcm, self.cancel, partial, self.input_id if pcm else require, reply)
 
-    def respond(self, pcm, cancel, partial):
+    def respond(self, pcm, cancel, partial, input_id, reply):
         try:
             with ThreadPoolExecutor(max_workers=1) as mouth:
                 with self.first(cancel):
                     self.speech.reset_voice()
                     transcript = self.speech.hear(pcm, self.closed, partial=partial) if pcm else None
                     with self.lock:
-                        stream = self.begin_reply(transcript, cancel)
+                        if pcm is None and input_id and input_id != self.heard:
+                            self.send("error", error={"type": "invalid_request_error", "message": "no speech to answer"})
+                            return
+                        if transcript is not None:
+                            self.heard = input_id if transcript else None
+                            self.send("conversation.item.input_audio_transcription.completed", transcript=transcript,
+                                      content_index=0, item_id=input_id, usage=dict(type="duration", seconds=len(pcm) / 32000))
+                        stream = self.begin_reply(transcript, cancel, reply)
                     if stream is None:
                         return
                     phrases = SimpleQueue()
@@ -216,31 +290,25 @@ class Conversation:
                     return
                 if calls:
                     self.message["tool_calls"] = calls
-                    for call in calls:
-                        self.pending[call["id"]] = call
-                        self.send("response.function_call_arguments.done", call_id=call["id"], **call["function"])
-                self.responding = False
-                self.send("response.done", item_id=self.item, status="completed")
+                self.finish("completed", calls)
         except InterruptedError:
             pass
         except Exception:
             with self.lock:
                 if not cancel.is_set():
-                    self.send("error", error={"message": "voice turn failed"})
+                    self.send("error", error={"type": "server_error", "message": "voice turn failed"})
                     if self.responding:
-                        self.responding = False
-                        self.send("response.done", item_id=self.item, status="failed")
+                        self.finish("failed")
 
-    def begin_reply(self, transcript, cancel):
+    def begin_reply(self, transcript, cancel, reply):
         if transcript is not None:
-            self.send("conversation.item.input_audio_transcription.completed", transcript=transcript)
             if not transcript:
                 return
             for key in self.pending:
                 self.history.append(dict(role="tool", tool_call_id=key, content="Cancelled"))
             self.pending.clear()
             self.history.append(dict(role="user", content=transcript))
-        if cancel.is_set():
+        if not reply or cancel.is_set() or not self.history:
             return
         history = [dict(role="system", content=self.settings["instructions"])]
         history.extend(m.copy() for m in self.history if m["role"] != "assistant" or m["content"] or m.get("tool_calls"))
@@ -249,7 +317,9 @@ class Conversation:
         self.item = uuid.uuid4().hex
         self.playback = []
         self.responding = True
-        self.send("response.created", item_id=self.item)
+        self.audio_started = False
+        self.response_id = uuid.uuid4().hex
+        self.send("response.created", response=dict(id=self.response_id, object="realtime.response", status="in_progress", output=[]))
         return self.generate(history, self.settings["tools"], cancel)
 
     @staticmethod
@@ -289,13 +359,21 @@ class Conversation:
                 with self.lock:
                     if cancel.is_set():
                         return
-                    self.send("response.output_audio.delta", item_id=self.item, delta=chunk)
+                    if not self.audio_started:
+                        self.audio_started = True
+                        self.send("response.output_item.added", response_id=self.response_id, output_index=0,
+                                  item=self.audio_item("in_progress"))
+                        self.send("response.content_part.added", response_id=self.response_id, output_index=0,
+                                  item_id=self.item, content_index=0, part=dict(type="audio", transcript=""))
+                    self.send("response.output_audio.delta", item_id=self.item, delta=chunk,
+                              response_id=self.response_id, content_index=0, output_index=0)
         with self.lock:
             if not cancel.is_set() and samples:
                 end = samples + (self.playback[-1][0] if self.playback else 0)
                 self.playback.append((end, phrase))
                 self.update_transcript()
                 self.send("response.output_audio_transcript.delta", item_id=self.item, delta=phrase,
+                          response_id=self.response_id, content_index=0, output_index=0,
                           audio_end_ms=(end + 23) // 24)
 
     def update_transcript(self):

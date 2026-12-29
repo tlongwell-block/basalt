@@ -59,11 +59,12 @@ def voice(port, pcm, ready, stop):
         if pcm is None:
             client.write(events.CloseConnection(code=1000))
             return []
-        client.send("session.update", session={"turn_detection": None})
-        for i in range(0, len(pcm), 32000):
-            client.audio(pcm[i:i + 32000])
+        client.send("session.update", session={"audio": {"input": {"turn_detection": None}}})
+        for i in range(0, len(pcm), 48000):
+            client.audio(pcm[i:i + 48000])
         started = perf_counter()
         client.send("input_audio_buffer.commit")
+        client.send("response.create")
         frames = []
         while True:
             row = client.message()
@@ -164,10 +165,10 @@ def main():
         if not args.wav:
             parser.error("talking needs --wav")
         with wave.open(str(args.wav)) as src:
-            if (src.getnchannels(), src.getsampwidth(), src.getframerate()) != (1, 2, 16000):
-                parser.error("expected mono PCM16 at 16 kHz")
+            if (src.getnchannels(), src.getsampwidth(), src.getframerate()) != (1, 2, 24000):
+                parser.error("expected mono PCM16 at 24 kHz")
             pcm = src.readframes(src.getnframes())
-            if not 0 < len(pcm) <= 960000:
+            if not 0 < len(pcm) <= 1440000:
                 parser.error("expected up to thirty seconds of audio")
     result = measure(args.port, args.streams, args.mode, pcm)
     meta = vars(args)

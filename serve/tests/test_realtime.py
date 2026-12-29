@@ -75,6 +75,7 @@ class Socket(VoiceClient):
     def commit(self):
         self.audio(bytes(1024))
         self.send("input_audio_buffer.commit")
+        self.send("response.create")
 
 
 class TestRealtime(Base):
@@ -100,9 +101,9 @@ class TestRealtime(Base):
     def test_history_and_text(self):
         c = self.connect("[THINK]secret[/THINK]One. Two.", "Next.", "Text.")
         self.assertEqual(next(self.socket().events).status_code, 409)
-        c.send("session.update", session={"turn_detection": None})
+        c.send("session.update", session={"audio": {"input": {"turn_detection": None}}})
         c.commit()
-        item = c.until("response.done")["item_id"]
+        item = c.until("response.done")["response"]["output"][0]["id"]
         self.assertEqual(self.pipe.said, ["One.", "Two."])
         self.assertTrue(self.prompt().endswith("[/INST][THINK][/THINK]"), self.prompt())
         c.send("conversation.item.truncate", item_id=item, audio_end_ms=150)
@@ -118,17 +119,17 @@ class TestRealtime(Base):
         c = self.connect("Too slow.", "New answer.")
         self.pipe.hushed.clear()
         self.pipe.hold = True
-        voiced = b"X" * 2048
+        voiced = b"X" * 3072
         c.audio(voiced[:71*2])
-        c.audio(voiced[71*2:] + bytes(8192))
+        c.audio(voiced[71*2:] + bytes(1536 * 9))
         c.until("response.output_audio.delta")
         self.post({"messages":[{"role":"user","content":"hello"}]})
         c.audio(voiced)
         c.until("input_audio_buffer.speech_started")
-        self.assertEqual(c.until("response.done")["status"], "cancelled")
+        self.assertEqual(c.until("response.done")["response"]["status"], "cancelled")
         self.assertTrue(self.pipe.hushed.wait(2))
         self.pipe.hold = False
-        c.audio(bytes(8192))
+        c.audio(bytes(1536 * 9))
         c.until("response.done")
         self.assertNotIn("Too slow", self.prompt())
 
@@ -136,7 +137,7 @@ class TestRealtime(Base):
         first = "word " * 17 + "pause,"
         reply = first + " continuing" * 18 + " " + "界" * 70 + "."
         c = self.connect(reply, "Done.")
-        c.send("session.update", session={"turn_detection": None})
+        c.send("session.update", session={"audio": {"input": {"turn_detection": None}}})
         c.commit()
         c.until("response.done")
         self.assertEqual(self.pipe.said[0], first)
@@ -148,7 +149,8 @@ class TestRealtime(Base):
 
     def test_tools(self):
         c = self.connect(ONE, "Sunny.")
-        c.send("session.update", session={"tools": TOOLS, "turn_detection": None})
+        c.send("session.update", session={"tools": [dict(type="function", **t["function"]) for t in TOOLS],
+                                         "audio": {"input": {"turn_detection": None}}})
         c.commit()
         call = c.until("response.function_call_arguments.done")
         self.assertEqual(call["name"], "get_weather")
@@ -166,12 +168,12 @@ class TestRealtime(Base):
         c.send("input_audio_buffer.append", audio="!")
         self.assertEqual(c.message()["type"], "error")
         self.pipe.hold = True
-        c.send("session.update", session={"turn_detection": None})
+        c.send("session.update", session={"audio": {"input": {"turn_detection": None}}})
         c.commit()
         c.until("response.output_audio.delta")
         self.pipe.hushed.clear()
         c.send("response.cancel")
-        self.assertEqual(c.until("response.done")["status"], "cancelled")
+        self.assertEqual(c.until("response.done")["response"]["status"], "cancelled")
         self.assertTrue(self.pipe.hushed.wait(2))
         self.assertFalse(self.pipe.said[1:])
 
@@ -269,7 +271,7 @@ def test_only_forced_audio_cut_is_partial():
         voice.append(b"y" * (2 * FRAME) + bytes(8 * FRAME))
         voice.task.result(timeout=2)
         assert pipe.heard[-1] == (FRAME // 2 + 4 * FRAME, [])
-        voice.handle(dict(type="session.update", session={"turn_detection": None}))
+        voice.handle(dict(type="session.update", session={"audio": {"input": {"turn_detection": None}}}))
         voice.append(bytes(MAX_PCM))
         voice.commit()
         voice.task.result(timeout=2)
@@ -333,7 +335,7 @@ def test_failed_phrase_stops_the_rest_of_the_reply():
     with pipe.conversation(generate, events.append) as voice:
         voice.start(bytes(1024))
         voice.task.result(timeout=2)
-        assert events[-1]["status"] == "failed"
+        assert events[-1]["response"]["status"] == "failed"
         assert pipe.said == ["One."]
 
 
@@ -355,3 +357,19 @@ def test_cancel_before_first_frame_resets_previous_phrase():
         pass
     speech.reset_voice()
     assert commands == [["SAY", "2"], ["HUSH", "2"], ["HUSH", "1"]]
+
+
+def test_streaming_microphone():
+    import numpy as np
+    from serve.realtime_audio import Microphone
+
+    def tone(hz):
+        return (12000 * np.sin(2 * np.pi * hz * np.arange(24000) / 24000)).astype("<i2").tobytes()
+
+    pcm = tone(1000)
+    mic = Microphone()
+    output = b"".join(mic.convert(pcm[i:i + 514]) for i in range(0, len(pcm), 514))
+    assert output == Microphone().convert(pcm)
+    assert len(output) == 32000
+    assert np.max(np.abs(np.frombuffer(output, "<i2")[64:])) > 11900
+    assert np.max(np.abs(np.frombuffer(Microphone().convert(tone(10000)), "<i2")[64:])) < 50
