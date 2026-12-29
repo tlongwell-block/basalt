@@ -46,7 +46,9 @@ void DeviceFree::operator()(void* p) const { (void) cudaFree(p); }
 void* device_zeros(size_t bytes) {
     void* p = nullptr;
     check_cuda(cudaMalloc(&p, bytes), "cannot reserve memory on the card");
-    if (const cudaError_t e = cudaMemset(p, 0, bytes); e != cudaSuccess) {
+    cudaError_t e = cudaMemset(p, 0, bytes);
+    if (e == cudaSuccess) e = cudaStreamSynchronize(nullptr);   // it is used in other streams
+    if (e != cudaSuccess) {
         (void) cudaFree(p);
         check_cuda(e, "cannot clear memory on the card");
     }
@@ -85,6 +87,8 @@ Weights::Weights(const core::FileRange& gguf, std::initializer_list<std::string_
         }
         tensors_[t.name] = m;
     }
+    // the models read them in streams of their own
+    check_cuda(cudaStreamSynchronize(nullptr), "cannot lay the weights out on the card");
 }
 
 size_t Weights::card_bytes(const core::FileRange& gguf, std::initializer_list<std::string_view> on_host) {

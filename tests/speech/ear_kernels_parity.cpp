@@ -1,74 +1,22 @@
 // tests/speech/ear_kernels_parity.cpp - the speech-to-text network's own kernels against plain loops, on random rows of the
 // network's widths and clips from the shortest to the longest. A row's result must not depend on how many rows a launch has.
-// Prints each kernel's largest absolute and relative error and its time a launch. Exits 77 without a GPU.
+// Prints each kernel's largest absolute and relative error, its time a launch and its GB/s. Exits 77 without a GPU.
 #include <cuda_runtime.h>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
-#include <functional>
 #include <limits>
-#include <random>
-#include <vector>
 
 #include "ear_kernels.cuh"
+#include "kernel_rows.hpp"
 #include "shape.hpp"
-#include "weights.hpp"
 
 namespace {
 
 using namespace basalt::speech;
 using namespace basalt::speech::ear;
-using Rows = std::vector<float>;
-
-std::mt19937 rng(11);
-Rows random_rows(size_t n, float spread) {
-    std::normal_distribution<float> d(0.f, spread);
-    Rows x(n);
-    for (float& v : x) v = d(rng);
-    return x;
-}
-
-DeviceArray<float> up(const Rows& x) {
-    auto d = device_array<float>(x.size());
-    check_cuda(cudaMemcpy(d.get(), x.data(), x.size() * sizeof(float), cudaMemcpyHostToDevice), "copy");
-    return d;
-}
-Rows down(const DeviceArray<float>& d, size_t n) {
-    Rows x(n);
-    check_cuda(cudaMemcpy(x.data(), d.get(), n * sizeof(float), cudaMemcpyDeviceToHost), "copy");
-    return x;
-}
-
-int bad = 0;
-void compare(const char* what, int T, const Rows& got, const Rows& want) {
-    double worst = 0, scale = 0;
-    for (size_t i = 0; i < want.size(); ++i) {
-        // a NaN fails too
-        worst = std::fabs((double) got[i] - want[i]) <= worst ? worst : std::fabs((double) got[i] - want[i]);
-        scale = std::max(scale, (double) std::fabs(want[i]));
-    }
-    const bool ok = worst <= 2e-6 * scale;
-    bad += !ok;
-    std::printf("%-16s T=%-5d max abs %.2e  rel %.2e%s\n", what, T, worst, worst / scale, ok ? "" : "   <-- WRONG");
-}
-void time(const char* what, int T, const std::function<void()>& launch) {
-    constexpr int kTimes = 50;
-    cudaEvent_t from, to;
-    check_cuda(cudaEventCreate(&from), "event");
-    check_cuda(cudaEventCreate(&to), "event");
-    for (int i = -5; i < kTimes; ++i) {
-        if (i == 0) check_cuda(cudaEventRecord(from), "event");
-        launch();
-    }
-    check_cuda(cudaEventRecord(to), "event");
-    check_cuda(cudaEventSynchronize(to), "event");
-    float ms = 0;
-    check_cuda(cudaEventElapsedTime(&ms, from, to), "event");
-    std::printf("  bench %-16s T=%-5d %.2f us\n", what, T, 1e3 * ms / kTimes);
-    (void) cudaEventDestroy(from);
-    (void) cudaEventDestroy(to);
-}
+using namespace kernel_rows;
 
 double silu(double x) { return x / (1. + std::exp(-x)); }
 
@@ -103,8 +51,8 @@ void subsampler(int frames, bool timed) {
     const auto out = device_array<float>(want.size());
     const auto launch = [&] { subsample_mel(dm.get(), frames, dc.get(), dcb.get(), dd.get(), ddb.get(), out.get(), nullptr); };
     launch();
-    compare("subsample_mel", frames, down(out, want.size()), want);
-    if (timed) time("subsample_mel", frames, launch);
+    compare("subsample_mel", frames, down(out.get(), want.size()), want);
+    if (timed) time("subsample_mel", frames, (mel.size() + want.size()) * sizeof(float), launch);
 
     const int times = (frames + 3) / 4, bands = kBands / 4;
     const Rows x = random_rows((size_t) times * bands * kChannels, 1.f);
@@ -112,8 +60,8 @@ void subsampler(int frames, bool timed) {
     const auto dx = up(x);
     const auto launch2 = [&] { subsample_depth(dx.get(), times, bands, dcb.get(), dd.get(), ddb.get(), out.get(), nullptr); };
     launch2();
-    compare("subsample_depth", times, down(out, want2.size()), want2);
-    if (timed) time("subsample_depth", times, launch2);
+    compare("subsample_depth", times, down(out.get(), want2.size()), want2);
+    if (timed) time("subsample_depth", times, (x.size() + want2.size()) * sizeof(float), launch2);
 }
 
 void rows_alone(int T, bool timed) {
@@ -121,8 +69,12 @@ void rows_alone(int T, bool timed) {
     auto dx = up(x);
     const auto dxb = up(x_bias);
     bias_silu(dx.get(), dxb.get(), T, kChannels, nullptr);
-    compare("bias_silu", T, down(dx, x.size()), activated(x, x_bias));
-    if (timed) time("bias_silu", T, [&] { bias_silu(dx.get(), dxb.get(), T, kChannels, nullptr); });
+    const Rows silued = down(dx.get(), x.size());
+    compare("bias_silu", T, silued, activated(x, x_bias));
+    auto one = up(Rows(x.end() - kChannels, x.end()));
+    bias_silu(one.get(), dxb.get(), 1, kChannels, nullptr);
+    same_alone("bias_silu", T, down(one.get(), kChannels), silued);
+    if (timed) time("bias_silu", T, 2 * x.size() * sizeof(float), [&] { bias_silu(dx.get(), dxb.get(), T, kChannels, nullptr); });
 
     for (const int width : {kFfn, kTextFfn})
         for (const bool with_bias : {true, false}) {
@@ -135,14 +87,11 @@ void rows_alone(int T, bool timed) {
             const auto dg = up(gu), db = up(bias), out = device_array<float>(want.size());
             const auto launch = [&] { silu_gate(dg.get(), with_bias ? db.get() : nullptr, out.get(), T, width, nullptr); };
             launch();
-            const Rows all = down(out, want.size());
+            const Rows all = down(out.get(), want.size());
             compare("silu_gate", T, all, want);
-            if (timed && with_bias) time("silu_gate", T, launch);
+            if (timed && with_bias) time("silu_gate", T, (gu.size() + want.size()) * sizeof(float), launch);
             silu_gate(dg.get() + (size_t) (T - 1) * 2 * width, with_bias ? db.get() : nullptr, out.get(), 1, width, nullptr);
-            if (down(out, width) != Rows(all.end() - width, all.end())) {
-                std::printf("silu_gate: a row alone differs from the same row among %d   <-- WRONG\n", T);
-                ++bad;
-            }
+            same_alone("silu_gate", T, down(out.get(), width), all);
         }
 }
 
@@ -162,8 +111,8 @@ void reach(int T, bool timed) {
     const auto dg = up(g), dgb = up(g_bias), dt = up(taps), db = up(bias), out = device_array<float>(want.size());
     const auto launch = [&] { gated_reach(dg.get(), dgb.get(), dt.get(), db.get(), out.get(), T, kWidth, nullptr); };
     launch();
-    compare("gated_reach", T, down(out, want.size()), want);
-    if (timed) time("gated_reach", T, launch);
+    compare("gated_reach", T, down(out.get(), want.size()), want);
+    if (timed) time("gated_reach", T, (g.size() + want.size()) * sizeof(float), launch);
 }
 
 void best() {
@@ -187,7 +136,7 @@ void best() {
     }
     pick(Rows(kVocab, std::numeric_limits<float>::quiet_NaN()), kVocab, "no number");
     const auto d = up(x);
-    time("best_token", 1, [&] { best_token(d.get(), kVocab, token.get(), nullptr); });
+    time("best_token", 1, kVocab * sizeof(float), [&] { best_token(d.get(), kVocab, token.get(), nullptr); });
 }
 
 }  // namespace
