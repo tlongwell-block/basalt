@@ -255,7 +255,7 @@ for line in sys.stdin:
     engine = ProcessEngine("basalt", [])
     try:
         assert engine.info["speech"] == 1
-        frames = engine.speech.request("SAY", b"Hi.", threading.Event())
+        frames = engine.speech.say("Hi.", threading.Event())
         assert next(frames) == "AAA="
         assert list(engine.generate([1, 2, 3], 4, {}, threading.Event())) == [65]
         assert list(frames) == []
