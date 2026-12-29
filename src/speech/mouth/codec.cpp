@@ -16,95 +16,77 @@ constexpr int kWindow = 72;   // the frames the codec's transformer sees
 }  // namespace
 
 Codec::Codec(const Weights& weights) : talk_(weights, "codec.talk", {.rows = 1, .cells = kWindow, .window = kWindow}) {
+    size_t most = 0, widest = 0;   // the values between two steps, and in the wide buffer
+    const auto fit = [](size_t& values, int T, int cols) { values = std::max(values, (size_t) T * cols); };
+    const auto linear = [&](const std::string& name) { return Linear{&weights.at(name), weights.at(name + ".bias").f32()}; };
+    const auto snake = [&](const std::string& name) {
+        return Snake{weights.at(name + ".alpha").f32(), weights.at(name + ".inv_beta").f32()};
+    };
+    const auto ring = [&](int history, int T, int cols) {
+        const int kept = (history + T + T - 1) / T * T;
+        const size_t n = (size_t) kept * cols;
+        rings_.emplace_back(device_array<float>(n), n * sizeof(float));
+        return Ring{rings_.back().first.get(), kept, cols};
+    };
+    const auto conv = [&](const std::string& name, int inputs, int T, int dilation) {
+        const Linear l = linear(name);
+        const int taps = l.w->cols / inputs;
+        if (taps < 1 || l.w->cols != taps * inputs) throw_runtime("speech: %s does not take %d inputs", name.c_str(), inputs);
+        fit(widest, T, l.w->cols);
+        return Conv{l, ring((taps - 1) * dilation, T, inputs), T, taps, dilation};
+    };
+
     const Matrix& table = weights.at("codec.table");
+    if (table.rows != kCodebooks * kCodes) throw_runtime("speech: the codec's table has %d rows", table.rows);
     table_ = table.f32();
     table_cols_ = table.cols;
-    if (table.rows != kCodebooks * kCodes) throw_runtime("speech: the codec's table has %d rows", table.rows);
-    first_ = conv(weights, "codec.first", table.cols, 1, 1);
-    in_ = &weights.at("codec.in");
-    in_bias_ = weights.at("codec.in.bias").f32();
-    out_ = &weights.at("codec.out");
-    out_bias_ = weights.at("codec.out.bias").f32();
+    first_ = conv("codec.first", table.cols, 1, 1);
+    in_ = linear("codec.in");
+    out_ = linear("codec.out");
 
-    int T = 1, cols = out_->rows;
+    int T = 1, cols = out_.w->rows;
     for (int i = 0; weights.find("codec.refine." + std::to_string(i) + ".up"); ++i) {
         const std::string at = "codec.refine." + std::to_string(i) + ".";
-        Refine r{};
-        r.up = &weights.at(at + "up");
-        r.up_bias = weights.at(at + "up.bias").f32();
-        T *= r.up->rows / cols;
+        Refine r{linear(at + "up"), linear(at + "depthwise"), linear(at + "norm"), linear(at + "wide"), linear(at + "narrow"), {}, 0};
+        T *= r.up.w->rows / cols;
         r.T = T;
         r.ring = ring(6, T, cols);
-        r.w = weights.at(at + "depthwise").f32();
-        r.bias = weights.at(at + "depthwise.bias").f32();
-        r.norm = weights.at(at + "norm").f32();
-        r.norm_bias = weights.at(at + "norm.bias").f32();
-        r.wide = &weights.at(at + "wide");
-        r.wide_bias = weights.at(at + "wide.bias").f32();
-        r.narrow = &weights.at(at + "narrow");
-        r.narrow_bias = weights.at(at + "narrow.bias").f32();
+        fit(widest, T, r.wide.w->rows);
         refine_.push_back(r);
     }
-    spread_ = conv(weights, "codec.spread", cols, T, 1);
+    spread_ = conv("codec.spread", cols, T, 1);
     cols = spread_.w->rows;
-    // the most values between two steps, and in the wide buffer: a convolution's inputs or a refinement's wide rows
-    size_t rows_most = (size_t) T * cols, wide_most = std::max(first_.w->cols, T * spread_.w->cols);
-    for (const Refine& r : refine_) wide_most = std::max(wide_most, (size_t) r.T * r.wide->rows);
+    fit(most, T, cols);
     for (int i = 0; weights.find("codec.block." + std::to_string(i) + ".up"); ++i) {
         const std::string at = "codec.block." + std::to_string(i) + ".";
-        Block b{};
-        b.act = snake_at(weights, at + "act");
-        b.up = conv(weights, at + "up", cols, T, 1);
-        b.cols = cols / 2;
-        b.rate = b.up.w->rows / b.cols;
-        wide_most = std::max(wide_most, (size_t) T * b.up.w->cols);
-        T *= b.rate;
+        Block b{snake(at + "act"), conv(at + "up", cols, T, 1), 0, cols / 2, {}};
         cols = b.cols;
+        T *= b.up.w->rows / cols;
+        b.T = T;
         int dilation = 1;
         for (int u = 0; u < 3; ++u, dilation *= 3) {
             const std::string unit = at + std::to_string(u) + ".";
-            b.units.push_back({snake_at(weights, unit + "act1"), snake_at(weights, unit + "act2"),
-                               conv(weights, unit + "conv", cols, T, dilation), &weights.at(unit + "mix"),
-                               weights.at(unit + "mix.bias").f32()});
-            wide_most = std::max(wide_most, (size_t) T * b.units.back().conv.w->cols);
+            b.units.push_back({snake(unit + "act1"), snake(unit + "act2"), conv(unit + "conv", cols, T, dilation), linear(unit + "mix")});
         }
-        rows_most = std::max(rows_most, (size_t) T * cols);
+        fit(most, T, cols);
         blocks_.push_back(std::move(b));
     }
     if (T != kSamples) throw_runtime("speech: the codec gives %d samples a frame, not %d", T, kSamples);
-    end_ = snake_at(weights, "codec.end");
-    last_ = conv(weights, "codec.last", cols, T, 1);
-    wide_ = device_array<float>(wide_most);
-    a_ = device_array<float>(rows_most);
-    b_ = device_array<float>(rows_most);
-}
-
-Codec::Snake Codec::snake_at(const Weights& weights, const std::string& name) const {
-    return {weights.at(name + ".alpha").f32(), weights.at(name + ".inv_beta").f32()};
-}
-
-Ring Codec::ring(int history, int T, int cols) {
-    const int rows = (history + T + T - 1) / T * T;
-    ring_bytes_.push_back((size_t) rows * cols * sizeof(float));
-    rings_.push_back(device_array<float>((size_t) rows * cols));
-    return {rings_.back().get(), rows, cols};
-}
-
-Codec::Conv Codec::conv(const Weights& weights, const std::string& name, int inputs, int T, int dilation) {
-    Conv c;
-    c.w = &weights.at(name);
-    c.bias = weights.at(name + ".bias").f32();
-    c.T = T;
-    c.taps = c.w->cols / inputs;
-    c.dilation = dilation;
-    if (c.taps < 1 || c.w->cols != c.taps * inputs) throw_runtime("speech: %s does not take %d inputs", name.c_str(), inputs);
-    c.ring = ring((c.taps - 1) * dilation, T, inputs);
-    return c;
+    end_ = snake("codec.end");
+    last_ = conv("codec.last", cols, T, 1);
+    wide_ = device_array<float>(widest);
+    a_ = device_array<float>(most);
+    b_ = device_array<float>(most);
 }
 
 void Codec::reset(void* stream) {
-    for (size_t i = 0; i < rings_.size(); ++i)
-        check_cuda(cudaMemsetAsync(rings_[i].get(), 0, ring_bytes_[i], (cudaStream_t) stream), "cannot clear the codec");
+    for (const auto& [data, bytes] : rings_)
+        check_cuda(cudaMemsetAsync(data.get(), 0, bytes, (cudaStream_t) stream), "cannot clear the codec");
+}
+
+void Codec::apply(const Linear& l, const float* x, float* y, int T, int cols, void* stream) {
+    product(*l.w, x, y, T * cols / l.w->rows, stream);
+    bias_residual(y, nullptr, l.bias, T, cols, stream);
 }
 
 void Codec::convolve(const Conv& c, const float* x, Snake act, const int* step, float* y, void* stream) {
@@ -114,40 +96,35 @@ void Codec::convolve(const Conv& c, const float* x, Snake act, const int* step, 
 }
 
 void Codec::run(const int* codes, const int* step, float* pcm, void* stream) {
-    float *x = a_.get(), *y = b_.get();
+    float *x = a_.get(), *y = b_.get(), *wide = wide_.get();
     sum_rows(table_, codes, kCodebooks, kCodes, table_cols_, x, stream);
     convolve(first_, x, {}, step, y, stream);
     bias_residual(y, nullptr, first_.bias, 1, first_.w->rows, stream);
-    product(*in_, y, x, 1, stream);
-    bias_residual(x, nullptr, in_bias_, 1, in_->rows, stream);
+    apply(in_, y, x, 1, in_.w->rows, stream);
     talk_.run(x, y, 1, {0, step}, stream);
-    product(*out_, y, x, 1, stream);
-    bias_residual(x, nullptr, out_bias_, 1, out_->rows, stream);
+    apply(out_, y, x, 1, out_.w->rows, stream);
     for (const Refine& r : refine_) {
-        // one row in gives r.up->rows / cols rows out, side by side
-        const int cols = r.ring.cols, before = r.T / (r.up->rows / cols);
-        product(*r.up, x, y, before, stream);
-        bias_residual(y, nullptr, r.up_bias, r.T, cols, stream);
+        const int cols = r.ring.cols;
+        apply(r.up, x, y, r.T, cols, stream);
         snake_to_ring(y, nullptr, nullptr, r.ring, step, r.T, stream);
-        depthwise_norm(r.ring, step, r.w, r.bias, r.norm, r.norm_bias, 1e-6f, r.T, x, stream);
-        product(*r.wide, x, wide_.get(), r.T, stream);
-        bias_gelu(wide_.get(), r.wide_bias, r.T, r.wide->rows, stream);
-        product(*r.narrow, wide_.get(), x, r.T, stream);
-        bias_residual(x, y, r.narrow_bias, r.T, cols, stream);
+        depthwise_norm(r.ring, step, r.depthwise.w->f32(), r.depthwise.bias, r.norm.w->f32(), r.norm.bias, 1e-6f, r.T, x, stream);
+        product(*r.wide.w, x, wide, r.T, stream);
+        bias_gelu(wide, r.wide.bias, r.T, r.wide.w->rows, stream);
+        product(*r.narrow.w, wide, x, r.T, stream);
+        bias_residual(x, y, r.narrow.bias, r.T, cols, stream);
     }
     convolve(spread_, x, {}, step, y, stream);
+    bias_residual(y, nullptr, spread_.bias, spread_.T, spread_.w->rows, stream);
     std::swap(x, y);
-    bias_residual(x, nullptr, spread_.bias, spread_.T, spread_.w->rows, stream);
     for (const Block& b : blocks_) {
         convolve(b.up, x, b.act, step, y, stream);
+        bias_residual(y, nullptr, b.up.bias, b.T, b.cols, stream);
         std::swap(x, y);
-        const int T = b.up.T * b.rate;
-        bias_residual(x, nullptr, b.up.bias, T, b.cols, stream);
         for (const Unit& u : b.units) {
             convolve(u.conv, x, u.act1, step, y, stream);
-            snake(y, u.conv.bias, u.act2.alpha, u.act2.inv_beta, T, b.cols, stream);
-            product(*u.mix, y, wide_.get(), T, stream);
-            bias_residual(x, wide_.get(), u.mix_bias, T, b.cols, stream);
+            snake(y, u.conv.bias, u.act2.alpha, u.act2.inv_beta, b.T, b.cols, stream);
+            product(*u.mix.w, y, wide, b.T, stream);
+            bias_residual(x, wide, u.mix.bias, b.T, b.cols, stream);
         }
     }
     convolve(last_, x, end_, step, y, stream);
