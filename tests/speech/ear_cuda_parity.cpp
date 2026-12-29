@@ -6,7 +6,6 @@
 // stage on the reference's tokens: the relative L2 error of each stage, and that the likeliest token is the reference's. Then
 // the clip as a recording through Ear: its text must be the reference's; the time from begin() to the text is printed.
 // Exits 1 when an error is above the gate, or a token or a text differs.
-#include <cmath>
 #include <cstdio>
 #include <string>
 
@@ -37,14 +36,13 @@ std::vector<float> down(const float* p, size_t n) {
     return x;
 }
 
-void network_stages(ear::Network& network, const Stream& stream, const std::string& dir) {
-    const std::vector<float> pcm = read_raw<float>(dir + "pcm.f32");
-    std::vector<float> rows;
-    LogMel().run(pcm.data(), pcm.size(), rows);
-    report("mel", relative_error(rows, read_raw<float>(dir + "mel.f32")));
-    const auto mel = pinned_array<float>(rows.size());
-    std::copy(rows.begin(), rows.end(), mel.get());
-    network.encode_mel(mel.get(), (int) (rows.size() / ear::kBands), stream.s);
+void network_stages(ear::Network& network, const Stream& stream, const std::vector<int16_t>& pcm, const std::string& dir) {
+    const int frames = LogMel::rows(pcm.size());
+    const size_t values = (size_t) frames * ear::kBands;
+    const auto mel = pinned_array<float>(values);
+    LogMel().run(pcm, mel.get());
+    report("mel", relative_error({mel.get(), mel.get() + values}, read_raw<float>(dir + "mel.f32")));
+    network.encode_mel(mel.get(), frames, stream.s);
     stream.wait();
     const size_t cells = (size_t) network.rows() * ear::kWidth;
     report("subsample", relative_error(down(network.stream_rows(), cells), read_raw<float>(dir + "subsample.f32")));
@@ -74,9 +72,7 @@ void network_stages(ear::Network& network, const Stream& stream, const std::stri
     report("logits", relative_error(logits, read_raw<float>(dir + "logits.f32")));
 }
 
-void recording(Ear& ear, const std::string& dir) {
-    std::vector<int16_t> pcm;
-    for (const float v : read_raw<float>(dir + "pcm.f32")) pcm.push_back((int16_t) std::lrint(v * 32768.f));
+void recording(Ear& ear, const std::vector<int16_t>& pcm, const std::string& dir) {
     const std::vector<char> bytes = read_raw<char>(dir + "text.txt");
     const std::string text(bytes.begin(), bytes.end());
     for (int pass = 0; pass < 2; ++pass) {   // the second is the one to time
@@ -108,8 +104,9 @@ int main(int argc, char** argv) try {
     for (int a = 2; a < argc; ++a) {
         const std::string dir = std::string(argv[a]) + "/";
         std::printf("%s\n", argv[a]);
-        network_stages(network, stream, dir);
-        recording(ear, dir);
+        const std::vector<int16_t> pcm = read_raw<int16_t>(dir + "pcm.i16");
+        network_stages(network, stream, pcm, dir);
+        recording(ear, pcm, dir);
     }
     std::printf(bad ? "%d WRONG\n" : "all ok\n", bad);
     return bad != 0;

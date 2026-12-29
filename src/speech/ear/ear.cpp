@@ -45,11 +45,10 @@ struct Ear::State {
     PinnedArray<int> tokens;        // the prompt, then the clip's
     Stream stream;                  // after the memory its work uses, so it drains before that is freed
 
-    std::vector<float> pcm, rows;
-    std::vector<ClipRange> clips;
+    std::vector<int16_t> pcm;
+    std::vector<std::span<const int16_t>> clips;   // of pcm
     size_t clip = 0;
-    // of the clip: the encoder layers done, the tokens the decoder has read, the tokens there are, and their limit
-    int layer = 0, read = 0, known = 0, limit = 0;
+    int layer = 0, read = 0, known = 0;   // of the clip: the encoder layers done, the tokens read, the tokens there are
     bool cut_off = false;
     std::string text;
 
@@ -69,13 +68,10 @@ Ear::State::State(const core::ModelFile& pack)
 
 /// Makes the clip's log-mel rows and starts them through the subsampler.
 void Ear::State::start_clip() {
-    const ClipRange at = clips[clip];
-    std::vector<float> samples(pcm.begin() + (ptrdiff_t) at.begin, pcm.begin() + (ptrdiff_t) at.end);
-    limit = token_limit(samples.size());
-    samples.resize(std::max(samples.size(), kShortestClip));
-    log_mel.run(samples.data(), samples.size(), rows);
-    std::copy(rows.begin(), rows.end(), mel.get());
-    network.encode_mel(mel.get(), (int) (rows.size() / ear::kBands), stream.s);
+    std::vector<int16_t> sound(clips[clip].begin(), clips[clip].end());
+    sound.resize(std::max(sound.size(), kShortestClip));
+    log_mel.run(sound, mel.get());
+    network.encode_mel(mel.get(), LogMel::rows(sound.size()), stream.s);
     read = 0;
     known = (int) prompt.size();
 }
@@ -98,7 +94,7 @@ bool Ear::State::decode() {
     const int token = tokens[known++];
     // the vocabulary spells every byte, so this is no answer: it is what the pick falls back to when no logit is a number
     if (token == ear::kUnknownToken) throw_runtime("speech: the speech-to-text model gave no numbers");
-    return token != ear::kEndToken && known - (int) prompt.size() < limit;
+    return token != ear::kEndToken && known - (int) prompt.size() < token_limit(clips[clip].size());
 }
 
 void Ear::State::end_clip() {
@@ -112,9 +108,8 @@ Ear::~Ear() = default;
 
 void Ear::begin(std::span<const int16_t> pcm, bool cut_off) {
     State& s = *s_;
-    s.pcm.resize(pcm.size());
-    std::transform(pcm.begin(), pcm.end(), s.pcm.begin(), [](int16_t v) { return (float) v / 32768.f; });
-    s.clips = split_recording(s.pcm.data(), s.pcm.size());
+    s.pcm.assign(pcm.begin(), pcm.end());
+    s.clips = split_recording(s.pcm);
     s.clip = 0;
     s.layer = 0;
     s.cut_off = cut_off;

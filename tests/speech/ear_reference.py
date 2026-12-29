@@ -6,7 +6,7 @@ DIR holds the original checkpoint (config.json, model.safetensors, tokenizer.jso
 mono 16 kHz WAV file of at most 35 s. For each clip OUT/<clip name>/ gets raw little-endian files, float32 unless named
 otherwise:
 
-    pcm.f32        the samples                          [samples]
+    pcm.i16        the samples, int16                   [samples]
     mel.f32        the normalised features              [frames][128]
     subsample.f32  the subsampler's rows                [rows][768]
     layer.N.f32    each encoder layer's output          [rows][768]
@@ -47,11 +47,11 @@ def main():
         def save(name, x):
             x.detach().float().contiguous().numpy().astype("<f4").tofile(out / f"{name}.f32")
 
-        pcm, rate = soundfile.read(clip, dtype="float32")
+        pcm, rate = soundfile.read(clip, dtype="int16")
         if rate != 16000 or pcm.ndim != 1 or len(pcm) > 35 * rate:
             raise SystemExit(f"{clip}: not a mono 16 kHz clip of at most 35 s")
-        save("pcm", torch.from_numpy(pcm))
-        batch = features(pcm, sampling_rate=rate, return_tensors="pt")
+        pcm.astype("<i2").tofile(out / "pcm.i16")
+        batch = features(pcm / np.float32(32768), sampling_rate=rate, return_tensors="pt")
         mel, mask = batch["input_features"], batch["attention_mask"]
         frames = int(mask.sum())
         rows = -(-frames // model.config.encoder_config.subsampling_factor)
