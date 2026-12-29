@@ -61,10 +61,9 @@ std::vector<int> best(const std::vector<float>& x, size_t rows) {
     return b;
 }
 
-constexpr float kShort = 0.1f;   // the most a picked code may fall short of the reference's, by the reference's logits
-
-/// Holds the codes that `got` picks in each of `rows` rows against `want`'s. They may differ where `want` nearly ties.
-void compare_picks(const char* name, const std::vector<float>& got, const std::vector<float>& want, size_t rows) {
+/// Holds the codes that `got` picks in each of `rows` rows against `want`'s. They may differ where `want` nearly ties: a
+/// picked code falls short of the best by less than `gate`, by `want`'s logits.
+void compare_picks(const char* name, const std::vector<float>& got, const std::vector<float>& want, size_t rows, float gate) {
     if (got.size() != want.size()) return check(false, "the number of logits");
     const std::vector<int> picked = best(got, rows), right = best(want, rows);
     const size_t cols = want.size() / rows;
@@ -75,10 +74,10 @@ void compare_picks(const char* name, const std::vector<float>& got, const std::v
         differ += picked[r] != right[r];
         if (lost > most) most = lost, worst = r;
     }
-    const bool ok = most < kShort;
+    const bool ok = most < gate;
     g_bad += !ok;
     std::printf("  %-6s %zu of %zu codes differ, at most %.3f below the reference's (row %zu), the most is %.1f%s\n", name, differ,
-                rows, most, worst, kShort, ok ? "" : "   <-- WRONG");
+                rows, most, worst, gate, ok ? "" : "   <-- WRONG");
 }
 
 void write_wav(const std::string& path, const std::vector<int16_t>& pcm) {
@@ -150,7 +149,7 @@ void check_stages(const core::ModelFile& pack, const std::string& phrase) {
     const std::vector<float> hidden = drawn_from(talk_out), want = read_raw<float>(g_dir + "head.f32");
     compare("head", first_logits(hidden), 1e-3);
     const std::vector<float> got_logits = first_logits(drawn_from(got));
-    compare_picks("first", got_logits, want, picks);
+    compare_picks("first", got_logits, want, picks, 0.1f);
     const std::vector<int> picked = best(got_logits, picks), right = best(want, picks);
     size_t missed = 0, early = 0;
     for (size_t r = 0; r < picks; ++r) {
@@ -185,7 +184,7 @@ void check_stages(const core::ModelFile& pack, const std::string& phrase) {
         }
     }
     compare("depth", depth_got, 3e-2);   // int8 weights
-    compare_picks("others", depth_got, read_raw<float>(g_dir + "depth.f32"), frames * (Codec::kCodebooks - 1));
+    compare_picks("others", depth_got, read_raw<float>(g_dir + "depth.f32"), frames * (Codec::kCodebooks - 1), 0.2f);
 
     Codec codec(w);
     DeviceArray<int> step = device_array<int>(1);

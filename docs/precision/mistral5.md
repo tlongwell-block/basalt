@@ -261,18 +261,29 @@ the Q8_0 weights are rounded, once, from the BF16 checkpoint.
 | Attention caches of all of them | FP16 |
 
 Int8 keeps the voice out of the text streams' way: its weights are read from VRAM for every 80 ms of sound. On an RTX 5090 at
-400 W the median 80 ms frame takes 10.8 ms. With BF16 weights, and narrower GPU blocks for single rows, it took 15.8 ms.
+400 W the median 80 ms frame takes 10.7 ms, and 13.5 ms from a pack with the same weights in BF16.
 
-**Cost, stage by stage.** `mouth_parity` runs each stage on the reference implementation's own inputs for one phrase:
+**Cost, stage by stage.** `mouth_parity` runs each stage on the reference implementation's own inputs. The text encoder runs on
+one phrase, the backbone on the voice and that phrase, the depth decoder and the codec on all 98 frames of the voice.
+Relative L2 errors, on the same card:
 
-| Stage | Relative L2 error | Gate |
-| --- | --- | --- |
-| Text encoder (BF16) | 3.5e-4 | 1e-2 |
-| Backbone (Q8_0) | 8.5e-3 | 2e-2 |
-| Depth decoder (Q8_0) | 1.3e-2 | 3e-2 |
-| Codec | 1.8e-5 | 1e-2 |
+| Stage | Q8_0 pack | BF16 pack | Gate |
+| --- | --- | --- | --- |
+| Text encoder (BF16 in both) | 3.9e-4 | 3.9e-4 | 1e-2 |
+| Backbone | 8.5e-3 | 1.7e-4 | 2e-2 |
+| Depth decoder | 1.1e-2 | 1.9e-4 | 3e-2 |
+| Codec (F32 in both) | 1.8e-5 | 1.8e-5 | 1e-2 |
 
-Where the int8 depth decoder's best code differs from the reference's, the reference scores the two at most 0.02 apart.
+The most likely codes, against the reference's:
+
+| Codes | Q8_0 pack | BF16 pack | Gate |
+| --- | --- | --- | --- |
+| First codebook, from the backbone's own rows | 0 of 100 differ | 0 of 100 | less than 0.1 short |
+| Other 15 codebooks | 37 of 1,470 differ, at most 0.07 short | 0 of 1,470 | less than 0.2 short |
+| Where the voice ends | the same row | the same row | the same row |
+
+"Short" is how far the picked code's logit is below the best one's, by the reference's logits: the int8 pack picks another
+code only where the reference nearly ties.
 
 **Cost in the words spoken.** 40 English sentences, six samplings each, spoken from a BF16 pack and from the int8 pack and
 transcribed by the pack's own transcriber:
