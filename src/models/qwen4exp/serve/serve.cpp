@@ -369,7 +369,7 @@ int Engine::serve() {
         return rc;
     }
     loan_return_ready_ = true;
-    const int code = basalt::program::serve::run_session(o, model_file, *adapter, started);
+    const int code = basalt::program::serve::run_session(o, model_file, *adapter, started, nullptr);
     at_exit();
     return code;
 }
