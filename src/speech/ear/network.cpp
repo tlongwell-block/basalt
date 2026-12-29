@@ -1,10 +1,9 @@
 // src/speech/ear/network.cpp - see network.hpp.
 #include "network.hpp"
 
-#include <cuda_runtime.h>
-
 #include <algorithm>
 
+#include "../stream.hpp"
 #include "basalt/kernels/dense_ops.hpp"
 #include "basalt/kernels/sampler.hpp"
 #include "basalt/throw.hpp"
@@ -77,7 +76,6 @@ Network::Network(const Weights& weights, int frames, int positions)
     y_ = device_array<float>(rows * kTextWidth);
     wide_ = device_array<float>(std::max({map, rows * 2 * kFfn, (size_t) kVocab}));
     narrow_ = device_array<float>(std::max({map, rows * kFfn, (size_t) kTextFfn}));
-    still_ = device_array<float>(kHeadDim / 2);
 }
 
 void Network::add(const Dense& d, const float* from, const float* next, int T, void* stream) {
@@ -102,8 +100,7 @@ void Network::self_attention(const Attention& a, const Cache& cache, const float
 void Network::encode_mel(const float* mel, int frames, void* stream) {
     rows_ = encoder_rows(frames);
     if (frames < 1 || rows_ > max_rows_) throw_invalid("speech: %d log-mel rows, the most is %d", frames, 8 * max_rows_);
-    check_cuda(cudaMemcpyAsync(mel_.get(), mel, (size_t) frames * kBands * sizeof(float), cudaMemcpyHostToDevice, (cudaStream_t) stream),
-               "cannot copy a clip");
+    copy(mel_.get(), mel, (size_t) frames * kBands, stream);
     const int times = (frames + 3) / 4;
     float *a = wide_.get(), *b = narrow_.get();
     const auto taps = [&](const char* name) { return vector(name, kChannels * 9); };
@@ -137,7 +134,7 @@ void Network::encode_layers(int first, int end, void* stream) {
     product(matrix("bridge", kTextWidth, kWidth), y_.get(), x_.get(), rows_, stream);
     for (const DecoderLayer& l : decoder_) {
         product(*l.cross_kv, x_.get(), wide_.get(), rows_, stream);
-        prepare_heads(wide_.get(), nullptr, l.cross.k_norm, kNormEps, still_.get(), keys, {}, rows_, l.heard.k.get(), l.heard.v.get(), stream);
+        prepare_heads(wide_.get(), nullptr, l.cross.k_norm, kNormEps, nullptr, keys, {}, rows_, l.heard.k.get(), l.heard.v.get(), stream);
     }
 }
 
@@ -154,7 +151,7 @@ void Network::read_token(const int* token, int position, void* stream) {
         const DecoderLayer& l = decoder_[i];
         self_attention(l.self, l.said, rope, own, position, l.cross.norm, 1, stream);
         product(*l.cross.q, y_.get(), wide_.get(), 1, stream);
-        prepare_heads(wide_.get(), l.cross.q_norm, nullptr, kNormEps, still_.get(), queries, {}, 1, nullptr, nullptr, stream);
+        prepare_heads(wide_.get(), l.cross.q_norm, nullptr, kNormEps, nullptr, queries, {}, 1, nullptr, nullptr, stream);
         attend(wide_.get(), l.heard.k.get(), l.heard.v.get(), heard, {rows_ - 1}, 1, narrow_.get(), stream);
         add(l.cross.o, narrow_.get(), l.ff.norm, 1, stream);
         feed_forward(l.ff, i + 1 < kTextLayers ? decoder_[i + 1].self.norm : vector("dec.norm", kTextWidth), 1, stream);

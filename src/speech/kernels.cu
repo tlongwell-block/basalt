@@ -60,20 +60,21 @@ __global__ void __launch_bounds__(1024) prepare_heads_k(float* qkv, const float*
 #pragma unroll
             for (int j = 0; j < V; ++j) x[j] *= inv * w[j * 32 + lane];
         }
-        float r[V];
+        if (inv_freq) {
 #pragma unroll
-        for (int j = 0; j < V / 2; ++j) {
-            float sn, cs;
-            sincosf((float) p * inv_freq[j * 32 + lane], &sn, &cs);
-            const float a = x[j], b = x[j + V / 2];
-            r[j] = a * cs - b * sn;
-            r[j + V / 2] = a * sn + b * cs;
+            for (int j = 0; j < V / 2; ++j) {
+                float sn, cs;
+                sincosf((float) p * inv_freq[j * 32 + lane], &sn, &cs);
+                const float a = x[j], b = x[j + V / 2];
+                x[j] = a * cs - b * sn;
+                x[j + V / 2] = a * sn + b * cs;
+            }
         }
 #pragma unroll
         for (int j = 0; j < V; ++j) {
             const int c = j * 32 + lane;
-            if (u < s.heads) row[u * D + c] = r[j];
-            else kc[cell + (size_t) (u - s.heads) * D + c] = __float2half_rn(r[j]);
+            if (u < s.heads) row[u * D + c] = x[j];
+            else kc[cell + (size_t) (u - s.heads) * D + c] = __float2half_rn(x[j]);
         }
     }
 }

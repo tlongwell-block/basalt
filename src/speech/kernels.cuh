@@ -33,7 +33,7 @@ template <class W>
 void sum_rows(const W* table, const int* ids, int groups, int stride, int cols, float* out, void* stream);
 
 /// qkv [T][(heads + 2 kv_heads) head_dim]: q normed and rotated in place, k and v written to the cache at `pos` + t.
-/// `q_norm` / `k_norm` null: no norm. The rotation pairs dims i and i + head_dim / 2 with `inv_freq[i]`.
+/// `q_norm` / `k_norm` null: no norm. The rotation pairs dims i and i + head_dim / 2 with `inv_freq[i]`; null: none.
 void prepare_heads(float* qkv, const float* q_norm, const float* k_norm, float eps, const float* inv_freq, HeadShape s,
                    Position pos, int T, uint16_t* k, uint16_t* v, void* stream);
 /// out [T][heads * head_dim]: scaled dot-product attention of the queries in `qkv` over the cache.

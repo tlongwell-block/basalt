@@ -50,12 +50,12 @@ double inverse_rms(const float* x, int n, double eps) {
 
 // ---- a transformer's layer
 
-void heads(const std::string& who, HeadShape s, bool normed, int T, int pos, bool timed) {
+void heads(const std::string& who, HeadShape s, bool normed, bool turned, int T, int pos, bool timed) {
     const int D = s.head_dim, units = s.heads + 2 * s.kv_heads, plane = s.kv_heads * D;
     const float eps = 1e-6f;
     const Rows x = random_rows((size_t) T * units * D, 2.f), q_norm = random_rows(D, 1.f), k_norm = random_rows(D, 1.f);
     Rows inv_freq(D / 2);
-    for (int i = 0; i < D / 2; ++i) inv_freq[i] = (float) std::pow(1e4, -2. * i / D);
+    for (int i = 0; turned && i < D / 2; ++i) inv_freq[i] = (float) std::pow(1e4, -2. * i / D);
     Rows q = x, k((size_t) T * plane), v((size_t) T * plane);
     for (int t = 0; t < T; ++t)
         for (int u = 0; u < units; ++u) {
@@ -77,6 +77,7 @@ void heads(const std::string& who, HeadShape s, bool normed, int T, int pos, boo
         }
 
     const auto dq = up(q_norm), dk = up(k_norm), df = up(inv_freq);
+    const float *by_q = normed ? dq.get() : nullptr, *by_k = normed ? dk.get() : nullptr, *turn = turned ? df.get() : nullptr;
     const auto kc = device_array<uint16_t>(std::max(1, s.cells * plane)), vc = device_array<uint16_t>(std::max(1, s.cells * plane));
     const auto cells = [&](const DeviceArray<uint16_t>& cache, int from, int rows) {
         const Halves all = down(cache.get(), (size_t) s.cells * plane);
@@ -91,8 +92,7 @@ void heads(const std::string& who, HeadShape s, bool normed, int T, int pos, boo
     auto dx = up(x);
     const auto offset = up(std::vector<int>{3});   // part of the position is read from the device
     const auto launch = [&] {
-        prepare_heads(dx.get(), normed ? dq.get() : nullptr, normed ? dk.get() : nullptr, eps, df.get(), s, {pos - 3, offset.get()}, T,
-                      kc.get(), vc.get(), nullptr);
+        prepare_heads(dx.get(), by_q, by_k, eps, turn, s, {pos - 3, offset.get()}, T, kc.get(), vc.get(), nullptr);
     };
     launch();
     const Rows got = down(dx.get(), x.size());
@@ -106,8 +106,7 @@ void heads(const std::string& who, HeadShape s, bool normed, int T, int pos, boo
     }
 
     auto one = up(last(x, (size_t) units * D));
-    prepare_heads(one.get(), normed ? dq.get() : nullptr, normed ? dk.get() : nullptr, eps, df.get(), s, {pos + T - 1}, 1, kc.get(),
-                  vc.get(), nullptr);
+    prepare_heads(one.get(), by_q, by_k, eps, turn, s, {pos + T - 1}, 1, kc.get(), vc.get(), nullptr);
     same_alone(name.c_str(), T, down(one.get(), (size_t) units * D), got);
     if (plane) {
         same_alone((name + " k").c_str(), T, floats(cells(kc, pos + T - 1, 1)), floats(got_k));
@@ -474,14 +473,14 @@ int main() try {
     const HeadShape talk{16, 8, 128, 2048, 2048}, depth{8, 2, 128, 16, 16}, text{4, 1, 256, 256, 0}, codec{16, 16, 64, 72, 72};
     const HeadShape encoder{8, 8, 128, 438, 0}, decoder{8, 4, 128, 1024, 1024}, heard{8, 8, 128, 438, 438};
     for (const int T : {1, 2, 40, 257}) {
-        heads("talk", talk, true, T, 2047, T == 1 || T == 257);
-        heads("encoder", encoder, true, T, 3, T == 257);
+        heads("talk", talk, true, true, T, 2047, T == 1 || T == 257);
+        heads("encoder", encoder, true, true, T, 3, T == 257);
     }
-    for (const int T : {1, 2}) heads("depth", depth, true, T, 15, true);
-    for (const int T : {1, 256}) heads("text", text, true, T, 3, T == 256);
-    heads("codec", codec, false, 1, 500, true);
-    heads("queries only", {8, 0, 128, 438, 0}, true, 1, 3, true);
-    heads("keys only", {0, 8, 128, 438, 0}, true, 438, 3, true);
+    for (const int T : {1, 2}) heads("depth", depth, true, true, T, 15, true);
+    for (const int T : {1, 256}) heads("text", text, true, true, T, 3, T == 256);
+    heads("codec", codec, false, true, 1, 500, true);
+    heads("queries only", {8, 0, 128, 438, 0}, true, false, 1, 3, true);
+    heads("keys only", {0, 8, 128, 438, 0}, true, false, 438, 3, true);
 
     for (const float spread : {1.f, 2.f}) {   // even weights, then ones that few positions take
         const bool timed = spread == 1.f;

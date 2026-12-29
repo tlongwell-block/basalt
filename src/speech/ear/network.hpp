@@ -80,7 +80,6 @@ private:
     Cache clip_;                         // the encoder's layers use it in turn
     DeviceArray<float> mel_, x_, y_;
     DeviceArray<float> wide_, narrow_;   // products on their way
-    DeviceArray<float> still_;           // a rotation by nothing
 };
 
 }  // namespace basalt::speech::ear
