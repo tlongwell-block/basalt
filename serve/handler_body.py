@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import json
+import math
 import re
 import select
 import selectors
@@ -119,12 +120,56 @@ def _checked_max_tokens(req: dict, *keys: str) -> int:
     return picked
 
 
+JSON_MAX_DEPTH = 100      # the nesting a request's JSON may hold: the walkers that read it recurse
+
+
+def _json_depth(value) -> int:
+    """The nesting depth of a parsed JSON value, walked with a stack of iterators (a recursive walk would
+    itself overflow on the bodies this bounds)."""
+    if not isinstance(value, (dict, list)):
+        return 0
+    deepest = depth = 1
+    stack = [iter(value.values() if isinstance(value, dict) else value)]
+    while stack:
+        for child in stack[-1]:
+            if isinstance(child, (dict, list)):
+                depth += 1
+                deepest = max(deepest, depth)
+                stack.append(iter(child.values() if isinstance(child, dict) else child))
+                break
+        else:
+            stack.pop()
+            depth -= 1
+    return deepest
+
+
+def _finite_float(text: str) -> float:
+    """Reject JSON numbers outside the finite range the server can echo."""
+    value = float(text)
+    if not math.isfinite(value):
+        if len(text) > 64:
+            text = text[:64] + "..."
+        raise ValueError(f"{text} is not a finite JSON number")
+    return value
+
+
+def _reject_constant(text: str) -> float:
+    """JSON's parse_constant hook: NaN and Infinity are not JSON."""
+    raise ValueError(f"not valid JSON: {text}")
+
+
 def _json_object(body: bytes) -> dict:
-    """A request body as a JSON object: the body's own JSON error (a ValueError, its message as it was) or
-    "send a JSON object" for JSON that is not an object."""
-    req = json.loads(body)
+    """A request body as a JSON object: the body's own JSON error (a ValueError, its message as it was),
+    "send a JSON object" for JSON that is not an object, or a ValueError for JSON the walkers that read a
+    request could not survive."""
+    try:
+        req = json.loads(body, parse_float=_finite_float, parse_constant=_reject_constant)
+    except RecursionError:
+        raise ValueError("the request body nests too deeply") from None
     if not isinstance(req, dict):
         raise ValueError("send a JSON object")
+    if _json_depth(req) > JSON_MAX_DEPTH:
+        raise ValueError(f"the request body nests more than {JSON_MAX_DEPTH} levels deep")
     return req
 
 
