@@ -1,5 +1,5 @@
 # src/models/mistral5/mistral5.cmake - the Mistral 5 model: its kernels, its library and its tests.
-add_library(mistral5_kernels STATIC src/models/mistral5/kernels/ops.cu src/models/mistral5/kernels/moe_ring.cu src/models/mistral5/kernels/peer.cu
+add_library(mistral5_kernels STATIC src/models/mistral5/kernels/engram.cu src/models/mistral5/kernels/ops.cu src/models/mistral5/kernels/moe_ring.cu src/models/mistral5/kernels/peer.cu
   src/models/mistral5/kernels/sdsa.cu
   src/models/mistral5/kernels/streams.cu src/models/mistral5/kernels/vision.cu
   src/models/mistral5/kernels/tp_ops.cu src/models/mistral5/kernels/prefill_tp2_ops.cu
@@ -8,7 +8,7 @@ target_include_directories(mistral5_kernels PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/i
   PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(mistral5_kernels PUBLIC kernels ${_gpu_runtime_target})
 set_target_properties(mistral5_kernels PROPERTIES CUDA_ARCHITECTURES ${BASALT_CUDA_ARCH_A})   # the indexer's block-scaled mma
-add_library(model_mistral5 STATIC src/models/mistral5/adapter.cpp src/models/mistral5/places.cpp src/models/mistral5/pack.cpp src/models/mistral5/model.cpp
+add_library(model_mistral5 STATIC src/models/mistral5/engram.cpp src/models/mistral5/engram_bridge.cpp src/models/mistral5/adapter.cpp src/models/mistral5/places.cpp src/models/mistral5/pack.cpp src/models/mistral5/model.cpp
   src/models/mistral5/model_tp2.cpp
   src/models/mistral5/model_tp2_weights.cpp src/models/mistral5/prompt.cpp src/models/mistral5/prompt_file_ring.cpp
   src/models/mistral5/prompt_files.cpp src/models/mistral5/prompt_gdp_tc.cpp
@@ -26,6 +26,11 @@ target_link_libraries(model_mistral5 PUBLIC adapter_bank model tokenizer spec en
   kernels_cpu prefill_mxfp8 core vision_core cublas_library ${_gpu_runtime_target})
 
 if(BUILD_TESTING)
+  add_executable(mistral5_engram_parity src/models/mistral5/kernels/engram_parity.cpp)
+  target_include_directories(mistral5_engram_parity PRIVATE src ${_gpu_include_directories})
+  target_link_libraries(mistral5_engram_parity PRIVATE mistral5_kernels)
+  basalt_gpu_test(NAME mistral5_engram_parity COMMAND mistral5_engram_parity)
+  set_tests_properties(mistral5_engram_parity PROPERTIES SKIP_RETURN_CODE 77)
   add_executable(mistral5_kernels_parity src/models/mistral5/kernels/kernels_parity.cpp
     src/models/mistral5/kernels/bench_mma_peak.cu)
   set_target_properties(mistral5_kernels_parity PROPERTIES CUDA_ARCHITECTURES ${BASALT_CUDA_ARCH_A})
@@ -129,6 +134,13 @@ if(BUILD_TESTING)
   target_link_libraries(mistral5_prompt_file_ring_test PRIVATE platform warnings Threads::Threads)
   basalt_embed_manifest(mistral5_prompt_file_ring_test)
   basalt_cpu_test(NAME mistral5_prompt_file_ring_test COMMAND mistral5_prompt_file_ring_test)
+  add_executable(mistral5_engram_bridge_test src/models/mistral5/engram_bridge_test.cpp
+    src/models/mistral5/engram_bridge.cpp src/ngram/engram_hash.cpp)
+  target_include_directories(mistral5_engram_bridge_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/program/tokenizer)
+  target_link_libraries(mistral5_engram_bridge_test PRIVATE tokenizer warnings)
+  basalt_embed_manifest(mistral5_engram_bridge_test)
+  basalt_cpu_test(NAME mistral5_engram_bridge_test COMMAND mistral5_engram_bridge_test)
   add_executable(mistral5_scan_fork_plan_test src/models/mistral5/scan_fork_plan_test.cpp)
   target_include_directories(mistral5_scan_fork_plan_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/include)
   target_link_libraries(mistral5_scan_fork_plan_test PRIVATE warnings)

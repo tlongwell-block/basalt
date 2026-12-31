@@ -14,6 +14,7 @@
 #include "basalt/spec/draft_ctx.hpp"
 #include "basalt/models/mistral5/kernels.hpp"
 #include "models/mistral5/pack.hpp"
+#include "models/mistral5/engram.hpp"
 #include "models/mistral5/tp_experts.hpp"
 #include "models/mistral5/tp_worker.hpp"
 #include "models/mistral5/vision.hpp"
@@ -153,6 +154,7 @@ public:
     const model::LoadRequest& flags() const { return flags_; }
     int drafts() const { return drafts_; }   ///< the MTP's drafts after an anchor (0: no drafting)
     core::ExpertTier* tier() const { return tier_.get(); }
+    Engram* engram() const { return engram_.get(); }
     TierExperts* experts() const { return experts_.get(); }
     /// --gpu-mode tensor: the experts split between the pair's cards and RAM (null otherwise).
     TpExpertStore* tp_experts() const { return tp_experts_.get(); }
@@ -326,6 +328,7 @@ private:
     bool prompt_peer_windows_ = false;
     uint64_t prompt_reserve_bytes_ = 0, tier_ram_room_ = 0, kv_host_bytes_ = 0;
     std::unique_ptr<core::ExpertTier> tier_;
+    std::unique_ptr<Engram> engram_;
     std::unique_ptr<TierExperts> experts_;
     std::unique_ptr<TpExpertStore> tp_experts_;
     float* tier_rows_ = nullptr;

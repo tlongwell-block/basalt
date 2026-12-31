@@ -1,4 +1,4 @@
-// Engram n-gram hash: adapted from llama_model_deepseek41::engram_hash in the llama.cpp DeepSeek-V4.1 support.
+// Engram n-gram hash: adapted from the engram_hash of llama.cpp.
 // MIT License
 // Copyright (c) 2023-2026 The ggml authors
 //
@@ -19,12 +19,12 @@
 // LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
-#include "basalt/models/deepseek41/kernels.hpp"
+#include "basalt/ngram/engram_hash.hpp"
 
 #include <climits>
 #include <vector>
 
-namespace basalt::models::deepseek41 {
+namespace basalt::ngram {
 
 void engram_hash(const EngramHashParams& p, int e, const int32_t* tokens, int n, int64_t pos0, const int32_t* prev,
                  int32_t* out) {
@@ -80,4 +80,4 @@ void engram_hash(const EngramHashParams& p, int e, const int32_t* tokens, int n,
     }
 }
 
-}  // namespace basalt::models::deepseek41
+}  // namespace basalt::ngram

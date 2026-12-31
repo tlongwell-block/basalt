@@ -51,9 +51,18 @@ bool Session::check(std::string& err) {
 // A window of `rows` rows at pos0 (rows <= w_.R): its graph by shape, launched once its staging is out. `embeds`
 // (device rows) stand in for the tokens' embeddings, launched direct.
 bool Session::forward(const int32_t* tokens, int rows, int64_t pos0, int head, const float* embeds, std::string& err, int vhead) {
+    if (auto* eg = m_.engram()) {
+        if (embeds) { err = "Engram supports text only"; return false; }
+        if (int64_t(hist_.size()) != pos0) { err = "incomplete Engram window history"; return false; }
+        if (!eg->begin_window(err) || !eg->append(hist_, tokens, 0, rows, err) || !eg->issue_window(rows, err))
+            return false;
+    }
     batch_logits_ = nullptr;
     TierExperts* ex = m_.experts();
-    if (!ex->begin_window(stream_, err) || !ex->launch_peers(rows, err)) return false;
+    if (!ex->begin_window(stream_, err) || !ex->launch_peers(rows, err)) {
+        if (auto* eg = m_.engram()) eg->cancel_window();
+        return false;
+    }
     stage(w_, tokens, rows, pos0);
     const int64_t keys = keys_of(pos0 + rows - 1);
     bool ok = true;
@@ -105,13 +114,25 @@ bool Session::forward(const int32_t* tokens, int rows, int64_t pos0, int head, c
     // A failed launch can leave a group's event pointing at the preceding window.
     // Do not release promotions or publish a choice log against that stale event.
     if (!ok || !check(err) || ex->failed(err)) {
+        if (auto* eg = m_.engram()) {
+            std::string eerr;
+            (void) eg->finish_window(eerr);
+            if (err.empty()) err = std::move(eerr);
+        }
         ex->abort_window(err, stream_);
         (void) cudaStreamSynchronize(side_);
         (void) cudaStreamSynchronize(stream_);
         return false;
     }
+    if (m_.engram()) (void) cudaStreamQuery(stream_);
     ex->issue_copies();
     ex->end_window(rows, stream_);
+    if (auto* eg = m_.engram(); eg && !eg->finish_window(err)) {
+        ex->abort_window(err, stream_);
+        (void) cudaStreamSynchronize(side_);
+        (void) cudaStreamSynchronize(stream_);
+        return false;
+    }
     head_exact_ = head == 0 || !vhead;
     win_pos_ = pos0;
     win_rows_ = rows;
@@ -677,6 +698,20 @@ void Session::body(Work& w, int rows, int head, int64_t keys, bool window, int o
     for (size_t bi = first; bi < end; ++bi) {
         if (progress) progress(bi);
         const BlockWeights& b = blocks[bi];
+        if (m_.engram() && b.b.mixer == 1 && b.b.kind != Kind::Mlp) {
+            if (join_pending_) {
+                cudaStreamWaitEvent(stream_, join_ev_, 0);
+                join_pending_ = false;
+            }
+            if (pend.write) step({}, {}, 0);
+            if (window) {
+                m_.engram()->apply_window(w.streams, rows, eps, stream_);
+            } else {
+                std::string eerr;
+                if (!m_.engram()->apply_prefill(w.streams, rows, eps, stream_, eerr))
+                    throw std::runtime_error(eerr);
+            }
+        }
         if (m_.adapters()) layer_ = b.b.mixer;
         if (b.b.kind == Kind::Mlp) {
             ffn(b, b.up, b.down, [] {});

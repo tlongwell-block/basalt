@@ -280,6 +280,35 @@ With ample RAM the main card holds copies only, made from RAM. Beside a peer, RA
 layer as the main card has copy slots and the free RAM at the start has room for, so every copy slot fills and the main card serves more
 lookups itself. That takes more RAM (the start line "RAM expert tier" gives it); a start with less free RAM holds fewer, and says so.
 
+## Engram
+
+For text on one GPU, `--engram-graft DIR` adds a conditional memory lookup before the second mixer.
+It is off by default. The model uses the last eight tokens to select 24 rows from a separate SSD table.
+Only the third residual stream receives an update. A special token resets the text window and a partial
+UTF-8 character skips that position. The table stays on disk, with up to 4,194,304 rows cached in RAM
+(1.06 GiB of row data). Conversations are not saved to disk while the graft is on.
+If a donor read fails, correct the storage problem and restart the engine before retrying.
+
+Use the [M4 sparse adapter](https://github.com/RNA4219/NemoSand/releases/tag/v0.1.0) with the
+[DeepSeek-V4.1-Flash-1214 Q8_0 split](https://huggingface.co/unsloth/DeepSeek-V4.1-Flash-1214-GGUF/tree/d84dcdef7b153330554f89c54070152486b12b8f).
+The external assets have their own licenses, including the [adapter restrictions](https://github.com/RNA4219/NemoSand/blob/7a3903452055d2e687830d4bf6d5c79ad57c23a6/LICENSE).
+No weights are included. Extract the adapter archive into a directory called `m4`, with
+`ds41_engram_meta.json`, `ds41_token_map.bin`, `adapter_m4mx_slot0_kv_f16.bin` and
+`adapter_m4mx_slot0_gate_f32.bin` directly inside it. Put the 208,902,215,392-byte
+`engram/DeepSeek-V4.1-Flash-1214-engram-Q8_0.gguf_file` at `m4/donor.gguf`.
+Its SHA-256 is `680e0703d38e42d4f9c5eba5fc73b2e49e0789105a59a2b7357c900913c36e24`.
+
+Use the first Q8_0 shard for the donor tokenizer. From the source tree, with the Python dependencies installed:
+
+```bash
+python tools/tokenizer.py --gguf Q8_0/DeepSeek-V4.1-Flash-1214-Q8_0-00001-of-00009.gguf --out m4/donor
+bin/basalt serve models/Mistral-5-Nano-Preview-MXFP4.basalt --engram-graft m4
+```
+
+For an ablation, put the single word `shuffled` in `m4/control.txt` to permute row IDs within each
+head, or `zero` to keep the reads and suppress the residual update. Remove the file for normal
+lookups. Restart the engine after changing any files in this directory.
+
 ## Flags
 
 - `--max-context N`: default 8,192, 1,024 up to 1,048,576 (the model's training length; there is no scaling to go past it).

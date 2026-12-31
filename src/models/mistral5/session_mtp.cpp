@@ -258,6 +258,17 @@ model::Result Session::draft_batch(model::ModelSession* const* peers, const int3
                           (size_t) S * bk::kLogprobStride * 4, bk::kLogprobStride * 4, (size_t) d.pending, cudaMemcpyDeviceToHost,
                           stream_);
     }
+    if (auto* eg = m_.engram()) {
+        (void) cudaStreamQuery(stream_);
+        std::vector<Engram::Anchor> pref;
+        pref.reserve((size_t) rows);
+        for (int r = 0; r < rows; ++r) {
+            const int i = at[(size_t) r];
+            if (pos[i] >= 0 && (size_t) pos[i] <= on[(size_t) r]->hist_.size())
+                pref.push_back({on[(size_t) r]->hist_.data(), (size_t) pos[i], anchors[i]});
+        }
+        eg->prefetch_anchors(pref.data(), (int) pref.size());
+    }
     return {};
 }
 
@@ -355,6 +366,11 @@ model::Result Session::draft_begin(int32_t anchor, int64_t pos, int n) {
     }
     cudaMemcpyAsync(ds_.io_h + kMaxDrafts + 1, ds_.io + kMaxDrafts + 1, (size_t) n * 4, cudaMemcpyDeviceToHost, stream_);
     cudaMemcpyAsync(ds_.lp_h, ds_.lp, (size_t) n * bk::kLogprobStride * 4, cudaMemcpyDeviceToHost, stream_);
+    if (auto* eg = m_.engram(); eg && pos >= 0 && (size_t) pos <= hist_.size()) {
+        (void) cudaStreamQuery(stream_);
+        const Engram::Anchor a{hist_.data(), (size_t) pos, anchor};
+        eg->prefetch_anchors(&a, 1);
+    }
     ds_.pending = n;
     return {};
 }

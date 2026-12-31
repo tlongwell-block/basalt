@@ -713,6 +713,11 @@ target_include_directories(shipped_profiles_test PRIVATE include)
 basalt_embed_manifest(shipped_profiles_test)
 basalt_cpu_test(NAME shipped_profiles_test COMMAND shipped_profiles_test ${CMAKE_CURRENT_SOURCE_DIR}/data/profiles)
 
+add_executable(engram_hash_test tests/ngram/engram_hash_test.cpp src/ngram/engram_hash.cpp)
+target_include_directories(engram_hash_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(engram_hash_test PRIVATE warnings)
+basalt_cpu_test(NAME engram_hash_test COMMAND engram_hash_test)
+
 add_executable(ple_reader_ram_test tests/ngram/ple_reader_ram_test.cpp src/ngram/ple_reader.cpp)
 target_link_libraries(ple_reader_ram_test PRIVATE platform warnings Threads::Threads)
 target_include_directories(ple_reader_ram_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
