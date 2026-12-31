@@ -1,6 +1,7 @@
 """Requests decoding together in the engine's batch slots (--max-running N).
 
 A fake engine script speaking GEN / BGEN / BT / BDONE / BADM / BSTOP runs behind the real ProcessEngine and Service."""
+import contextlib
 import json
 import subprocess
 import sys
@@ -732,6 +733,49 @@ class ParallelService(ParallelCase):
         # a longer read that gave way lets one under half its length pass, also when that one gave way itself
         self.assertEqual(self.control_order([("gave way", 2800, True), ("half", 1200, True), ("new", 1300, False)]),
                          ["half", "new", "gave way"])
+
+    def test_the_request_that_goes_first_passes_all_and_holds_new_reads(self):
+        self.start(2)
+        e, first, got = self.engine, threading.Event(), []
+
+        def take(name, plen, cancel, epoch):
+            for _ in e._take_control(cancel, plen, after_epoch=epoch):
+                pass
+            got.append(name)
+            e._release_control()
+
+        def run(name, plen, cancel=None, epoch=None):
+            th = threading.Thread(target=take, args=(name, plen, cancel or threading.Event(), epoch))
+            th.start()
+            return th
+        with e.goes_first(first):
+            waits = run("short", 10)
+            with e.slot_cv:
+                self.assertTrue(e.slot_cv.wait_for(lambda: e.waiting == 1, timeout=1))
+            # A resumed priority read must not wait for the short read it holds back.
+            run("first", 3000, first, e.ctl_epoch).join(3)
+            waits.join(0.7)
+            self.assertEqual(got, ["first"])        # though it is longer, and the other still waits
+            with e.slot_cv:                         # every slot taken: the first may need the one a waiting request holds
+                e.slot_busy[:] = [True, True]
+                e.slot_cv.notify_all()
+            waits.join(5)
+            self.assertEqual(got, ["first", "short"])
+            with e.slot_cv:
+                e.slot_busy[:] = [False, False]
+            waits = run("later", 10)
+            waits.join(0.7)
+            self.assertEqual(got, ["first", "short"])
+        waits.join(5)
+        self.assertEqual(got, ["first", "short", "later"])
+
+    def test_waiting_for_a_prompt_handle_releases_priority(self):
+        self.start(2)
+        e, voice = self.engine, threading.Event()
+        e.prompt_permits = {object(): e.gen for _ in range(64 + 4 * e.batch)}
+        with e.goes_first(voice), contextlib.closing(e._reserve_prompt(voice)) as waiting:
+            next(waiting)
+            self.assertIsNone(e.first)
 
     def test_a_request_waiting_for_a_slot_leaves_the_control_lines(self):
         """Every slot is taken: the request waits for one without holding the control lines (a read that gave way

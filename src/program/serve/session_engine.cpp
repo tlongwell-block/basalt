@@ -218,6 +218,10 @@ bool SessionRuntime::vram_command(const std::string& cmd, std::string& e, bool, 
 }
 
 void SessionRuntime::sleep_command(bool down, std::string& e, std::string& reply) {
+    if (speech_) {   // its models hold their VRAM and may use the card at any time
+        e = std::string(down ? "SLEEP" : "WAKE") + ": speech is loaded";
+        return;
+    }
     int64_t slots = -1;
     if (const basalt::model::Result r = session().set_low_memory(down, slots); !r.ok()) {
         e = r.message;
@@ -227,11 +231,12 @@ void SessionRuntime::sleep_command(bool down, std::string& e, std::string& reply
 }
 
 int run_session(CommonOptions& o, basalt::core::ModelFile& file, const basalt::model::ModelAdapter& adapter,
-                basalt::model::Started& started) {
+                basalt::model::Started& started, basalt::speech::Worker* speech) {
     basalt::core::progress_at("starting the session");
     std::string err;
     SessionRuntime runtime(o, file, err, started);
     const basalt::core::GpuLeftRunningExit left_running;
+    runtime.speech_ = speech;
     runtime.pre_ = adapter.pretokenizer();
     runtime.pres_ = adapter.pretokenizers();
     return runtime.execute();

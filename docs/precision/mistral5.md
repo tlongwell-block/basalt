@@ -292,6 +292,56 @@ scored teacher-forced at `ppl_t=16` over all 417 conversations (491,059 assistan
   `1.004689 ± 0.000196`. Rejected on both gates; an independent speed gain alone would not make it
   adoptable without also passing the paired KLD bar.
 
+## Speech
+
+A [speech pack](../realtime.md#build-a-speech-pack) is optional and leaves the text model's numbers as they are above. Only
+the Q8_0 weights are rounded, once, from the BF16 checkpoint.
+
+| Part | Format |
+| --- | --- |
+| Voice: attention and feed-forward projections of the backbone and depth decoder | Q8_0, split into code and scale planes at load without a second rounding; the input rows are rounded to q8_1 once a product |
+| Voice: text encoder and its output projection, embeddings, the depth decoder's input projection, output heads | BF16 as stored |
+| Voice: codec, norms; the voice detector | F32 |
+| Transcriber projections, pointwise convolutions, embedding (also the output head) | BF16 |
+| Transcriber norms, biases, first and depthwise convolutions | F32 |
+| Attention caches of all of them | FP16 |
+
+Int8 keeps the voice out of the text streams' way: its weights are read from VRAM for every 80 ms of sound. On an RTX 5090 at
+400 W the median 80 ms frame takes 10.7 ms, and 13.5 ms from a pack with the same weights in BF16.
+
+**Cost, stage by stage.** `mouth_parity` runs each stage on the reference implementation's own inputs. The text encoder runs on
+one phrase, the backbone on the voice and that phrase, the depth decoder and the codec on all 98 frames of the voice.
+Relative L2 errors, on the same card:
+
+| Stage | Q8_0 pack | BF16 pack | Gate |
+| --- | --- | --- | --- |
+| Text encoder (BF16 in both) | 3.9e-4 | 3.9e-4 | 1e-2 |
+| Backbone | 8.5e-3 | 1.7e-4 | 2e-2 |
+| Depth decoder | 1.1e-2 | 1.9e-4 | 3e-2 |
+| Codec (F32 in both) | 1.8e-5 | 1.8e-5 | 1e-2 |
+
+The most likely codes, against the reference's:
+
+| Codes | Q8_0 pack | BF16 pack | Gate |
+| --- | --- | --- | --- |
+| First codebook, from the backbone's own rows | 0 of 100 differ | 0 of 100 | less than 0.1 short |
+| Other 15 codebooks | 37 of 1,470 differ, at most 0.07 short | 0 of 1,470 | less than 0.2 short |
+| Where the voice ends | the same row | the same row | the same row |
+
+"Short" is how far the picked code's logit is below the best one's, by the reference's logits: the int8 pack picks another
+code only where the reference nearly ties.
+
+**Cost in the words spoken.** 40 English sentences, six samplings each, spoken from a BF16 pack and from the int8 pack and
+transcribed by the pack's own transcriber:
+
+| Pack | Sentences with an error | Error in the first word | Wrong words |
+| --- | --- | --- | --- |
+| BF16 | 4 of 240 | 3 of 240 | 13 of 2,934 |
+| Q8_0 | 7 of 240 | 5 of 240 | 10 of 2,934 |
+
+These counts are too small to tell the two apart. They measure whether the words are right, not how the voice sounds, and
+cover one voice in one language.
+
 ## Reproduce
 
 ```sh

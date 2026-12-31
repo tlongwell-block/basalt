@@ -23,7 +23,8 @@ python3 tools/convert/convert.py \
   --workers 16
 ```
 
-`--no-vision` leaves the image encoder out. The pack is 55.15 GiB with vision.
+`--no-vision` leaves the image encoder out. The pack is 55.15 GiB with vision. To serve voice and text together,
+[add speech to the pack](../realtime.md).
 
 - Routed experts: MXFP4 as released (the release's E2M1 values and power-of-two scales, packed bit-exact), each expert
   one blob of its up rows and its down rows (no gate).

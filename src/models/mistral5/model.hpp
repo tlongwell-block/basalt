@@ -187,7 +187,7 @@ public:
     BatchScratch& batch(int rank = 0) const { return *batch_[rank]; }
     uint64_t batch_round_gen() const { return batch_round_gen_; }
     void bump_batch_round_gen() { ++batch_round_gen_; }
-    bool shared_init(std::string& err);
+    bool shared_init(bool speech, std::string& err);
     /// The sessions' KV pool: one conversation of the whole context's cells and every slot's state (continuous.md). In
     /// --gpu-mode tensor each card of the pair has its own, of the same cells.
     core::SharedKvPool& kv_pool(int rank = 0) const { return kv_pool_[rank]; }

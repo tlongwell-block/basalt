@@ -4,6 +4,7 @@ import subprocess
 import threading
 import time
 
+from serve.engine.speech import Speech
 from serve.engine.console import LINES as CONSOLE_LINES, ConsoleLines
 from serve.engine.process_control import slot_progress
 from serve.engine.process_lines import AUTO_FLAGS, PreemptClock, conversation_facts, engine_line, info_facts, log_unparsed
@@ -26,6 +27,7 @@ class EngineRun:
         self.ended = ended
         self.silent_note = self.last_err = None
         self.info = {}
+        self.speech = Speech(self)
         self.load_status = {}
         self.conversation = {}
         self.conversation_totals = None
@@ -97,6 +99,9 @@ class EngineRun:
         try:
             for line in proc.stdout:
                 line = engine_line(line)
+                if line.startswith(("VOICE ", "HEARD ", "AUDIO ", "SAID ", "SPEECH_ERROR ")):
+                    self.speech.route(line.rstrip("\n"))
+                    continue
                 log_unparsed(line, log)
                 if line.startswith(AUTO_FLAGS):             # printed once, before READY; never a reply line
                     continue

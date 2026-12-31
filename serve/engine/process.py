@@ -174,6 +174,7 @@ class ProcessEngine(EngineProgress, EngineControl, EngineSlots, EngineBatch, Eng
     console = _run_field("console")
     preempts = _run_field("preempts")
     info = _run_field("info")
+    speech = _run_field("speech")
     conversation = _run_field("conversation")
     conversation_totals = _run_field("conversation_totals")
     load_status = _run_field("load_status")

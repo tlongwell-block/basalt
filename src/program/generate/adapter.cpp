@@ -26,6 +26,7 @@
 #include "basalt/platform/file.hpp"
 #include "basalt/platform/process.hpp"
 #include "basalt/program/options.hpp"
+#include "basalt/speech/worker.hpp"
 #include "basalt/kernels/sampler.hpp"
 #include "basalt/protocol.hpp"
 #include <cuda_runtime.h>
@@ -393,6 +394,7 @@ bool load_request(const basalt::program::CommonOptions& o, const basalt::core::M
     lreq.max_context = o.max_context;
     lreq.sessions = std::max(o.batch, 1);
     lreq.vision = o.vision;
+    lreq.speech = o.serve && basalt::speech::Worker::present(model_file);
     lreq.expert_profile = o.expert_profile;
     if (o.serve && !o.expert_profile_save.empty()) {
         if (!basalt::core::check_profile_save_path(o.expert_profile_save, o.model, err)) return false;
@@ -452,6 +454,14 @@ std::string memory_plan_json(basalt::program::CommonOptions& o, const basalt::mo
     ask.context = o.max_context;
     ask.host_available = basalt::platform::available_memory();
     ask.host_pinnable = basalt::platform::known_pinnable_memory();
+    uint64_t speech = 0;   // the start loads the speech models first, onto the main card
+    if (basalt::speech::Worker::present(file)) {
+        try {
+            speech = basalt::speech::Worker::card_bytes(file);
+        } catch (const std::exception& e) {
+            return basalt::model::memory_null_json(e.what());
+        }
+    }
     for (const basalt::model::GpuCards::Card& c : o.gpus.cards) {
         basalt::model::CardRoom r;
         r.device = c.device;
@@ -465,6 +475,7 @@ std::string memory_plan_json(basalt::program::CommonOptions& o, const basalt::mo
         r.free = free_b;
         r.total = total_b;
         basalt::model::reclaim(r, basalt::program::reclaim_of(o.plan_reclaim, c.index));
+        if (ask.cards.empty()) r.free -= std::min<uint64_t>(r.free, speech);
         ask.cards.push_back(r);
     }
     if (!load_request(o, file, adapter, ask.req, err)) return basalt::model::memory_null_json(err);
@@ -503,6 +514,8 @@ int run_session_model(basalt::program::CommonOptions& o, const basalt::model::Mo
         const basalt::core::GpuLeftRunningExit left_running;
         basalt::model::LoadRequest lreq;
         if (std::string err; !load_request(o, model_file, *adapter, lreq, err)) return fatal_start_error(err);
+        std::unique_ptr<basalt::speech::Worker> speech;   // first: the model sizes its expert cache by the VRAM left
+        if (lreq.speech) speech = std::make_unique<basalt::speech::Worker>(model_file, o.gpus.cards.front().device);
         const basalt::model::Result r = adapter->start(lreq, started);
         if (!r.ok() || started.sessions.empty()) return fatal_start_error(r.message);
         if (o.gpus.cards.size() > 1) {   // the start line after the load: each card's part as the model reports it
@@ -515,7 +528,7 @@ int run_session_model(basalt::program::CommonOptions& o, const basalt::model::Mo
         if (o.stop_eos) stop = o.eos_ids;
         if (started.model->context() != 0) o.max_context = started.model->context();
         if (o.batch > 0) o.batch = (int) started.sessions.size();   // a model may make fewer slots than asked (the memory left)
-        if (o.serve) return basalt::program::serve::run_session(o, model_file, *adapter, started);
+        if (o.serve) return basalt::program::serve::run_session(o, model_file, *adapter, started, speech.get());
         if (o.diag_batch_check) {   // every session's windows alone from a fresh start against the same windows in company, bitwise
             if (o.tokens.empty()) return fatal_start_error("empty prompt: supply --tokens or --tokens-file");
             std::vector<basalt::model::ModelSession*> ss;

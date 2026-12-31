@@ -4,10 +4,12 @@
 #include "request.hpp"
 #include "basalt/model/adapter.hpp"
 
+namespace basalt::speech { class Worker; }
+
 namespace basalt::program::serve {
 
-/// Serves until QUIT or stdin closes; returns the process exit code.
+/// Serves until QUIT or stdin closes; returns the process exit code. `speech`: hears and speaks, or null.
 int run_session(CommonOptions& o, basalt::core::ModelFile& file, const basalt::model::ModelAdapter& adapter,
-                basalt::model::Started& started);
+                basalt::model::Started& started, basalt::speech::Worker* speech);
 
 }  // namespace basalt::program::serve

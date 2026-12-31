@@ -8,6 +8,7 @@
 #include "basalt/platform/cpu.hpp"
 #include "basalt/platform/memory.hpp"
 #include "basalt/platform/system.hpp"
+#include "basalt/speech/worker.hpp"
 
 #include <iostream>
 #include <sstream>
@@ -514,6 +515,7 @@ int Runtime::init_protocol() {
         while (getline_fd(l)) {
             if (!l.empty() && l.back() == '\r') l.pop_back();
             if (l == "STOP") { stop_request(); continue; }
+            if (speech_ && speech_->take(l)) continue;
             if (l == "TRACE") {   // a flight-recorder dump on request: the recorder's ticket is taken here (its
                 // calls are thread-safe), the one answer line comes from the command thread; a TRACE while one
                 // is outstanding is dropped (the server sends one at a time).  The reader writes nothing.
@@ -607,6 +609,7 @@ int Runtime::announce() {
         std::printf("INFO eos_ids=%s\n", ends.c_str());
     }
     if (text_tokenizer_note.empty()) std::printf("INFO text_prompt=1\n");
+    if (speech_) std::printf("INFO speech=1\n");
     {   // the build's commit, and the processors that share each L3 cache (the console's load per CCD)
         std::string l3;
         for (const std::vector<int>& g : basalt::platform::cpu_l3_groups()) {
