@@ -16,6 +16,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import checkpoint as C  # noqa: E402
 import model_sections as S  # noqa: E402
+import qwen4moe_spec as Q  # noqa: E402
 from model_file import ModelFile  # noqa: E402
 from test_checkpoint import bf16, needs_regex, write_safetensors  # noqa: E402
 from qwen4moe_fixture import PREFIX, build, tokenizer_files  # noqa: E402
@@ -180,6 +181,18 @@ class Qwen4MoeCheckpointTest(unittest.TestCase):
         change(cfg)
         (d / "config.json").write_text(json.dumps(cfg))
         return C.Checkpoint(d)
+
+    def test_the_agnes_names_give_the_same_pack(self):
+        def rename(cfg):
+            tc = cfg["text_config"]
+            cfg["model_type"], tc["model_type"] = "agnes_pro", "agnes_pro_text"
+            tc["layer_types"] = ["agnes_delta_attention" if k == Q.LINEAR else "agnes_global_attention" for k in self.spec.kinds]
+
+        same, ck = self.reconfigured(lambda cfg: None), self.reconfigured(rename)
+        self.assertEqual(Q.Spec.from_text_config(ck.text), self.spec)
+        self.assertEqual(C.model_kv(ck, 18, None), C.model_kv(same, 18, None))
+        a, b = C.CheckpointDense(ck).tensors, C.CheckpointDense(same).tensors
+        self.assertEqual({n: (t.type_name, t.ne) for n, t in a.items()}, {n: (t.type_name, t.ne) for n, t in b.items()})
 
     def test_rope_scaling_is_in_the_metadata(self):
         def scaled(**kw):
