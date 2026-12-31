@@ -169,6 +169,32 @@ class Qwen4MoeCheckpointTest(unittest.TestCase):
                 with self.assertRaisesRegex(S.ConvertError, "NVFP4|FP8"):
                     C.ple_table(C.Checkpoint(tmp), self.spec.ple_head_dim, quant="bf16")
 
+    def reconfigured(self, change):
+        """This checkpoint with `change` applied to its config."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        d = Path(tmp.name)
+        build(d)
+        tokenizer_files(d, 512)
+        cfg = json.loads((d / "config.json").read_text())
+        change(cfg)
+        (d / "config.json").write_text(json.dumps(cfg))
+        return C.Checkpoint(d)
+
+    def test_rope_scaling_is_in_the_metadata(self):
+        def scaled(**kw):
+            return self.reconfigured(lambda cfg: cfg["text_config"]["rope_parameters"].update(kw))
+
+        A = "qwen4exp.rope.scaling."
+        self.assertFalse([k for k in C.model_kv(self.reconfigured(lambda cfg: None), 18, None) if k.startswith(A)])
+        yarn = dict(rope_type="yarn", factor=4.0, original_max_position_embeddings=262144)
+        kv = C.model_kv(scaled(**yarn), 18, None)
+        self.assertEqual({k: v for k, v in kv.items() if k.startswith(A)},
+                         {A + "type": "yarn", A + "factor": 4.0, A + "original_context_length": 262144})
+        for refused in (dict(rope_type="longrope"), dict(yarn, beta_fast=16)):
+            with self.assertRaisesRegex(S.ConvertError, "rope"):
+                C.model_kv(scaled(**refused), 18, None)
+
 
 class Qwen4TokenizerTest(unittest.TestCase):
     """Qwen4's tokenizer.json sets ignore_merges (tiktoken-encoded) and may sit in tokenizer-compat/: the pack names `qwen4`."""

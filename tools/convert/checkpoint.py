@@ -150,6 +150,23 @@ def tokenizer_kv(ck: Checkpoint, pre_name: str = "qwen35", split: str = QWEN35_H
     return kv
 
 
+def rope_scaling_kv(rope: dict, prefix: str) -> dict:
+    """The `rope.scaling.*` keys of a config's rope_parameters (none for the plain rotation): what the engine starts with when no
+    --rope-scaling flag is given.  The engine derives YaRN's other constants, so a config that sets one is refused."""
+    kind = rope.get("rope_type", rope.get("type", "default"))
+    if kind == "default":
+        return {}
+    if kind not in ("linear", "yarn"):
+        raise S.ConvertError(f"config.json: rope_type {kind!r}, the engine runs default, linear and yarn")
+    own = [k for k, v in (("beta_fast", 32), ("beta_slow", 1), ("attention_factor", None)) if rope.get(k, v) not in (v, None)]
+    if own:
+        raise S.ConvertError(f"config.json: rope_parameters sets {', '.join(own)}, which a pack does not carry")
+    kv = {prefix + "rope.scaling.type": kind, prefix + "rope.scaling.factor": f32(rope["factor"])}
+    if "original_max_position_embeddings" in rope:
+        kv[prefix + "rope.scaling.original_context_length"] = int(rope["original_max_position_embeddings"])
+    return kv
+
+
 def inference_kv(ck: Checkpoint) -> dict:
     """The GGUF metadata keys whose values steer inference (the shape of the model, its routing and RoPE, the token ids
     of the config), from config.json: what model_kv stores and what a pack made from another source is compared to."""
@@ -170,6 +187,7 @@ def inference_kv(ck: Checkpoint) -> dict:
         A + "attention.value_length": head,
         A + "rope.dimension_count": int(head * float(rope.get("partial_rotary_factor", tc.get("partial_rotary_factor")))),
     }
+    kv.update(rope_scaling_kv(rope, A))
     if dense:
         if "image_token_id" in c:
             kv[A + "image_token_id"] = int(c["image_token_id"])
@@ -256,6 +274,7 @@ def model_kv(ck: Checkpoint, file_type: int, name: str | None) -> dict:
         A + "rope.mrope_interleaved": spec.mrope_interleaved,
         "general.quantization_version": 2,
     })
+    kv.update({k: v for k, v in ik.items() if k.startswith(A + "rope.scaling.")})
     if spec.dense:
         kv[A + "feed_forward_length"] = spec.dense_ff
         if A + "image_token_id" in ik:
