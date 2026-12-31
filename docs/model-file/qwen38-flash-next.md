@@ -91,6 +91,9 @@ python3 tools/convert/convert.py --checkpoint agnes --ple-q bf16 --expert-device
 
 The checkpoint's `rope_scaling` goes into the pack as `qwen4exp.rope.scaling.*`, which the engine reads at load.
 
+`data/profiles/qwen4exp-56x512.prof` is Flash-Next's expert ranking over the 56 layers: each layer has the ranking of the
+Flash-Next layer it came from (24 to 31 are 20 to 23 twice, 32 to 55 are 24 to 47).
+
 ## Scaled FP8 embedding tables
 
 The reader accepts `per_layer_token_embd.weight` stored as F8_E4M3 (type 44) with one byte per value.
