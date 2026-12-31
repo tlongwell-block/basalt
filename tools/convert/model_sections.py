@@ -645,8 +645,8 @@ def draft_vocab_bytes(path, n_vocab: int | None = None) -> bytes:
 PLE_DIM = 160
 
 
-PLE_ROW_BLOCK_BYTES = {"iq4_nl": 18, "q8_0": 34}    # a row of `dim` values is dim / 32 of these (90 and 170 at 160)
-PLE_TYPES = {"iq4_nl": ("IQ4_NL", 20), "q8_0": ("Q8_0", 8)}
+PLE_ROW_BLOCK_BYTES = {"iq4_nl": 18, "q8_0": 34, "bf16": 64}    # a row of `dim` values is dim / 32 of these (90, 170 and 320 at 160)
+PLE_TYPES = {"iq4_nl": ("IQ4_NL", 20), "q8_0": ("Q8_0", 8), "bf16": ("BF16", 30)}
 # how each PLE row format is reached from a checkpoint's FP8 codes, as the pack's conversion record states it
 PLE_FP8_METHOD = {"q8_0": "blocks of 32 (ggml reference rounding)",
                   "iq4_nl": "blocks of 32 (signed scale, best of 16 by weighted least squares, ggml quantize_iq4_nl)"}
@@ -720,8 +720,8 @@ class PleFp8:
     shards over several of them; they are gathered by their index."""
 
     def __init__(self, paths, chunk_rows: int = 65536, quant: str = "q8_0", *, dim: int):
-        if quant not in PLE_ROW_BLOCK_BYTES:
-            raise ConvertError(f"{quant}: the PLE is iq4_nl or q8_0")
+        if quant not in PLE_FP8_METHOD:
+            raise ConvertError(f"{quant}: an FP8 table becomes iq4_nl or q8_0 rows")
         if dim % 32:
             raise ConvertError(f"PLE rows of {dim} values are not whole blocks of 32")
         self.dim = dim

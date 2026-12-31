@@ -152,6 +152,24 @@ class Qwen4MoeCheckpointTest(unittest.TestCase):
         self.assertEqual(got, want)
 
 
+    def test_ple_table_from_bf16_shards_as_they_are(self):
+        s = self.spec
+        ple = C.ple_table(self.ck, s.ple_head_dim, quant="bf16")
+        self.assertEqual((ple.type_name, ple.type_id, ple.nbytes), ("BF16", 30, s.ple_rows(0) * s.ple_head_dim * 2))
+        with multiprocessing.Pool(2) as pool:
+            got = b"".join(ple.chunks(pool))
+        L = PREFIX + "layers.0.ple.ple_embedding.ngram_embedding."
+        self.assertEqual(got, b"".join(self.ck.raw(L + f"shard_{i}.weight").tobytes() for i in range(s.ple_parts)))
+
+    def test_a_quantized_ple_table_has_no_bf16_rows(self):
+        for name, dtype in (("weight_scale", "BF16"), ("weight_scale_2", "F32")):
+            with tempfile.TemporaryDirectory() as tmp:
+                L = PREFIX + "layers.0.ple.ple_embedding.ngram_embedding."
+                build(Path(tmp), extra={L + name: (dtype, (1,), b"\0" * (2 if dtype == "BF16" else 4))})
+                with self.assertRaisesRegex(S.ConvertError, "NVFP4|FP8"):
+                    C.ple_table(C.Checkpoint(tmp), self.spec.ple_head_dim, quant="bf16")
+
+
 class Qwen4TokenizerTest(unittest.TestCase):
     """Qwen4's tokenizer.json sets ignore_merges (tiktoken-encoded) and may sit in tokenizer-compat/: the pack names `qwen4`."""
 
