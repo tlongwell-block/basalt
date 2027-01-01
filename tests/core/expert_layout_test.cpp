@@ -8,6 +8,7 @@
 //   3. v7's sixth column, the up rows' type: a mixed layer's offsets and sizes, a missing column and a mix that
 //      cannot share a layer refused.
 //   4. Tensor mode's halves: a copy leaves the process-wide layout whole, and halving that layout gives the same copy.
+//   5. v9's repeated layers: each finds its home layer, and only a layer of the same formats may repeat another.
 #include "basalt/kernels/cpu/exl3_cpu.hpp"
 #include "basalt/kernels/cpu/expert_layout.hpp"
 #include "basalt/kernels/cpu/native_expert.hpp"
@@ -17,6 +18,7 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <vector>
 
 using basalt::kernels::cpu::ExpertLayout;
 
@@ -98,7 +100,7 @@ void refusals() {
     check(load(layout(5, blob, ""), 2, 512, err), "a v5 layout loads" + (err.empty() ? "" : ": " + err));
     check(load(layout(3, blob, " 100 200 300 shard.gguf"), 2, 512, err),
           "columns past the fifth are ignored" + (err.empty() ? "" : ": " + err));
-    check(!load(layout(9, blob, ""), 2, 512, err) && err.find("v9") != std::string::npos, "v9 is refused");
+    check(!load(layout(10, blob, ""), 2, 512, err) && err.find("v10") != std::string::npos, "v10 is refused");
     // NVFP4: the blob carries a 16-byte FP32 scale tail after down, counted in the blob size
     basalt::kernels::cpu::NativeFmt nv;
     check(basalt::kernels::cpu::native_fmt(40, 40, 2560, 640, nv, err) && nv.tail == 16 &&
@@ -255,6 +257,39 @@ void halves() {
     check(c::expert_layout_halve_ff(err) && same(c::expert_layout(), half), "halving the process-wide layout gives the same");
     check(!c::expert_layout_halve_ff(err) && same(c::expert_layout(), half), "a second halving is refused and changes nothing");
 }
+
+// ---- 5. v9: layers that repeat an earlier one
+void repeats() {
+    namespace c = basalt::kernels::cpu;
+    std::string err;
+    c::NativeFmt q4, nv;
+    check(c::native_fmt(12, 7, 2560, 640, q4, err) && c::native_fmt(40, 40, 2560, 640, nv, err), "the formats" + err);
+    struct Line { const c::NativeFmt& f; int gu, d; uint64_t offset; };
+    const auto text = [](int version, const std::vector<Line>& lines) {
+        std::ostringstream s;
+        s << "# experts v" << version << " (n_expert 2)\n";
+        for (size_t l = 0; l < lines.size(); ++l)
+            s << l << ' ' << lines[l].gu << ' ' << lines[l].d << ' ' << lines[l].offset << ' ' << lines[l].f.bytes << ' '
+              << lines[l].gu << '\n';
+        return s.str();
+    };
+    const uint64_t a = 2 * (uint64_t) q4.bytes, b = 2 * (uint64_t) nv.bytes;
+    // layers 2 and 4 repeat layer 0, layer 3 repeats layer 1; layer 5 follows layer 1's bytes
+    const std::vector<Line> lines = {{q4, 12, 7, 0}, {nv, 40, 40, a}, {q4, 12, 7, 0},
+                                     {nv, 40, 40, a}, {q4, 12, 7, 0}, {q4, 12, 7, a + b}};
+    check(load(text(9, lines), 6, 2, err), "a v9 layout with repeats loads: " + err);
+    const ExpertLayout& L = c::expert_layout();
+    check(L.home == std::vector<int32_t>({0, 1, 0, 1, 0, 5}), "each repeat's home is the first layer at its offset");
+    check(L.total == 2 * a + b && L.unique_experts(0, 6) == 6 && L.unique_experts(2, 6) == 2 && L.home_row(3) == 2,
+          "a repeat takes no bytes and no experts of its own");
+    c::expert_layout_split_repeats();
+    check(!L.is_repeat(2) && L.unique_experts(0, 6) == 12 && L.home_row(3) == 6, "split: every layer on its own again");
+    check(load(text(9, {lines[0], lines[1]}), 2, 2, err) && L.home.empty(), "a v9 layout without repeats has no homes");
+    check(!load(text(7, lines), 6, 2, err), "before v9 a repeated offset is refused");
+    check(!load(text(9, {lines[0], {nv, 40, 40, 0}}), 2, 2, err) && err.find("other formats") != std::string::npos,
+          "a repeat in other formats is refused");
+    check(!load(text(9, {lines[0], lines[2], lines[5]}), 3, 2, err), "a gap after a repeat is refused");
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -268,6 +303,7 @@ int main(int argc, char** argv) {
     mixed();
     per_expert();
     halves();
+    repeats();
     std::printf(g_fail ? "expert_layout_test: %d FAILED\n" : "expert_layout_test: all passed\n", g_fail);
     return g_fail ? 1 : 0;
 }

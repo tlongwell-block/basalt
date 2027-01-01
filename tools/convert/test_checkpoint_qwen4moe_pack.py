@@ -230,6 +230,14 @@ class StandalonePackTest(unittest.TestCase):
                 packs.append(ModelFile(str(t / (name + ".basalt"))).read("vision/mmproj"))
                 (d / name).unlink()
             self.assertEqual(*packs)
+            # Agnes-3.1-Pro's name for the same tower
+            (d / "config.json").write_text(json.dumps(dict(cfg, vision_config={**Q35T.VISION_CONFIG,
+                                                                               "model_type": "agnes_pro_vision"})))
+            (d / "processor_config.json").write_text(json.dumps({"image_processor": settings}))
+            run = convert("renamed.basalt")
+            self.assertEqual(run.returncode, 0, run.stderr + run.stdout)
+            self.assertEqual(ModelFile(str(t / "renamed.basalt")).read("vision/mmproj"), packs[0])
+            (d / "processor_config.json").unlink()
             before = set(t.iterdir())
             run = convert("neither.basalt")
             self.assertEqual(run.returncode, 1, run.stderr + run.stdout)

@@ -7,7 +7,6 @@
 #include "basalt/core/diag.hpp"
 #include "basalt/core/cuda_cc.hpp"
 #include "basalt/core/device.hpp"
-#include "basalt/core/expert_dedup.hpp"
 #include "basalt/core/prompt_stage.hpp"
 #include "basalt/core/shipped_profiles.hpp"
 #include "basalt/kernels/cpu/exl3_cpu.hpp"
@@ -517,25 +516,11 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
                 split_want = false;
             }
         }
-        // Layers whose experts repeat an earlier layer's share its places (expert_dedup.hpp): one card, the experts read
-        // from the pack. The arena maps the whole section, and the other cards' tiers hold their own layers.
-        if (!g0.dense() && !o.no_expert_dedup && o.mmap_experts && !multi_gpu && !split_mode && !tensor_mode &&
-            o.peer_device < 1 && !o.gpus.diag_same) {
-            const auto t0 = std::chrono::steady_clock::now();
-            basalt::core::ExpertDedup dup;
-            std::string why;
-            if (!basalt::core::find_duplicate_expert_layers(
-                    srcs.experts, lay, o.expert_profile_save.empty() ? "" : o.expert_profile_save + ".dedup", dup, why)) {
-                basalt::log::warn("basalt generate", "duplicate expert layers not looked for: %s", why.c_str());
-            } else if (dup.layers > 0) {
-                basalt::log::info("basalt generate", "deduped %lld duplicate expert layers (%s), saving %.2f GiB (%s, %.0f ms)",
-                                  (long long) dup.layers, basalt::core::alias_text(dup.phys).c_str(),
-                                  (double) dup.saved / 1073741824.0,
-                                  dup.remembered ? "equal byte for byte at an earlier start of this file"
-                                  : dup.read > 0 ? "compared byte for byte" : "one file offset",
-                                  std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
-                basalt::kernels::cpu::expert_layout_set_phys(std::move(dup.phys));
-            }
+        if (multi_gpu || split_mode || tensor_mode || o.peer_device >= 1 || o.gpus.diag_same) {
+            basalt::kernels::cpu::expert_layout_split_repeats();   // the other cards place experts by layer
+        } else if (const int64_t n = lay.unique_experts(0, g0.n_layers); n < g0.n_layers * g0.n_expert) {
+            basalt::log::info("basalt generate", "%lld of %lld layers repeat an earlier layer's experts, held once",
+                              (long long) (g0.n_layers - n / g0.n_expert), (long long) g0.n_layers);
         }
         // one line per run of layers with the same formats: the kernels each decode and prefill path uses
         for (int64_t l = 0; lay.native && l < (int64_t) lay.fmt.size();) {

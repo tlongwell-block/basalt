@@ -3,9 +3,11 @@
 // read back by read_expert_profile.  CPU only: no device is touched.
 #include "basalt/core/expert_cache.hpp"
 #include "basalt/core/profile_learning.hpp"
+#include "basalt/kernels/cpu/expert_layout.hpp"
 #include "basalt/platform/clock.hpp"
 #include "tier_profile.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -194,6 +196,28 @@ int main() {
         const auto ranked2 = basalt::core::rank_learned_profile(L, E, res2, heat, prior);
         check(!ranked2.empty() && ranked2[0] == Pair(2, 3),
               "in-flight xq hot expert ranks ahead of colder resident experts");
+    }
+
+    // layer 2 repeats layer 0: its rows rank with their home's, and are one expert again for an engine that shares them
+    {
+        basalt::kernels::cpu::ExpertLayout shared;
+        shared.n_layers = L, shared.n_expert = E, shared.home = {0, 1, 0};
+        std::vector<uint8_t> held(12, 0);
+        std::vector<double> hot(12, 0.0);
+        held[2] = held[5] = 1;
+        hot[2] = 7.0, hot[5] = 1.0, hot[3] = 5.0;
+        shared.fill_repeats(held);
+        shared.fill_repeats(hot);
+        auto ranked = basalt::core::rank_learned_profile(L, E, held, hot, {});
+        const std::vector<Pair> top = {{0, 2}, {2, 2}, {1, 1}, {0, 3}, {2, 3}};
+        check(std::equal(top.begin(), top.end(), ranked.begin()), "a repeated layer ranks with its home");
+        check(basalt::core::write_expert_profile(path, model, L, E, ranked, err) &&
+                  basalt::core::read_expert_profile(basalt::core::FileRange(path), L, E, back, slots, err) && back == ranked,
+              "saved and read back");
+        const basalt::kernels::cpu::ExpertLayoutScope scope(shared);
+        basalt::core::rank_distinct_experts(back);
+        check(back.size() == 8 && back[0] == Pair(0, 2) && back[1] == Pair(1, 1) && back[2] == Pair(0, 3),
+              "each shared expert once, in its first place");
     }
 
     std::filesystem::remove_all(dir);

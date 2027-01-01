@@ -159,6 +159,7 @@ bool ArenaExpertSource::open(const ExpertFiles& files_in, int64_t n_layers, int6
     // longer than the file: a copy of a whole VRAM slot (the largest blob) may then start at any expert.
     std::vector<uint64_t> bounds, loff, lbytes;
     for (int64_t l = 0; l < n_layers; ++l) {
+        if (l > 0 && lay.layer_offset(l) <= bounds.back()) continue;   // repeats an earlier layer
         bounds.push_back(lay.layer_offset(l));
         loff.push_back(lay.layer_offset(l));
         lbytes.push_back(lay.layer_total_bytes(l));
@@ -225,7 +226,7 @@ bool ArenaExpertSource::open(const ExpertFiles& files_in, int64_t n_layers, int6
         }
         LoadPlan arena_plan;
         const int arena_file = arena_plan.file(path, file);
-        for (size_t l = 0; l < (size_t) n_layers; ++l) {
+        for (size_t l = 0; l < loff.size(); ++l) {
             LoadItem it;
             it.file = arena_file;
             it.off = files_in.experts.offset + loff[l];
@@ -258,10 +259,9 @@ bool ArenaExpertSource::open(const ExpertFiles& files_in, int64_t n_layers, int6
     pinned_bytes_ = a->registered_bytes;
     // device aliases of the mapped registration, for the PCIe share of the misses
     dev_slice_.clear();
-    slice_bytes_ = a->slice_bytes;
+    slice_at_ = a->slice_bytes > 0 ? a->slice_starts : std::vector<uint64_t>{0};
     if (a->registered_bytes > 0) {
-        std::vector<uint64_t> starts = a->slice_bytes > 0 ? a->slice_starts : std::vector<uint64_t>{0};
-        for (uint64_t off : starts) {
+        for (uint64_t off : slice_at_) {
             void* d = nullptr;
             if (cudaHostGetDevicePointer(&d, (void*) (base_ + off), 0) != cudaSuccess) {
                 (void) cudaGetLastError();
@@ -308,11 +308,7 @@ bool ArenaExpertSource::pinned(int64_t layer, int64_t expert) const {
 }
 
 const uint8_t* ArenaExpertSource::device_alias(int64_t layer, int64_t expert) const {
-    if (dev_slice_.empty() || !pinned(layer, expert)) return nullptr;
-    if (slice_bytes_ == 0) return dev_slice_[0] + layout_.blob_offset(layer, expert);
-    // one registration slice per layer
-    if ((size_t) layer >= dev_slice_.size()) return nullptr;
-    return dev_slice_[(size_t) layer] + (layout_.blob_offset(layer, expert) - layout_.layer_offset(layer));
+    return pinned(layer, expert) ? ram_pin_alias(slice_at_, dev_slice_, layout_.blob_offset(layer, expert)) : nullptr;
 }
 
 const uint8_t* ArenaExpertSource::resident_blob(int64_t layer, int64_t expert) const {

@@ -243,7 +243,7 @@ PromptHead Engine::prompt_head(bool beside) const {
     if (beside || !stages.empty() || !o.prefill_auto_fit) return PromptHead::None;
     const bool overlap_ple = !o.reproducible && shape_index() == kA3bShape &&
         ss.ple.ready() && ss.ple.table && ss.ple.table->mode() == basalt::kernels::PleIo::Direct &&
-        xcache.slots() < basalt::kernels::cpu::expert_layout().unique_layers(0, g.n_layers) * g.n_expert && src.complement_ready() && !pf_parts.empty() &&
+        xcache.slots() < basalt::kernels::cpu::expert_layout().unique_experts(0, g.n_layers) && src.complement_ready() && !pf_parts.empty() &&
         can_overlap_ple(o.gpus.mode, src.resident_bytes(), src.pinned_bytes(), src.resident_backed_top(),
                         xcache.full_slots() - pf_parts.front().first) && sp.uses_fused_fp4(kHeadChunk / 2);
     return overlap_ple ? PromptHead::OverlapPle : PromptHead::LongOnly;

@@ -37,10 +37,10 @@
 
 namespace basalt::core {
 
-// The layer whose places hold `layer`'s experts (expert_dedup.hpp).
+// The layer whose places hold `layer`'s experts.
 static int64_t home_layer(int64_t layer) {
     const auto& lay = basalt::kernels::cpu::expert_layout();
-    return layer >= 0 && layer < (int64_t) lay.phys.size() ? lay.phys_layer(layer) : layer;
+    return layer >= 0 && layer < (int64_t) lay.home.size() ? lay.home_layer(layer) : layer;
 }
 
 namespace detail {
@@ -267,18 +267,21 @@ bool FileExpertSource::open(const FileRange& experts, int64_t n_layers, int64_t 
     uint64_t at = 0;
     for (int64_t layer = 0; layer < n_layers; ++layer) {
         const size_t i = (size_t) layer;
-        const uint64_t bytes = layout.bytes[i];
-        if (layout.offset[i] != at || bytes == 0 || (!layout.has_per_expert(layer) && bytes != (uint64_t) layout.fmt[i].bytes)) {
+        const uint64_t bytes = layout.bytes[i], start = layout.offset[i];
+        // a repeated layer starts where an earlier one does and takes no bytes of its own
+        const auto before = layer_offsets.begin() + layer;
+        const bool repeat = std::find(layer_offsets.begin(), before, start) != before;
+        if ((start != at && !repeat) || bytes == 0 || (!layout.has_per_expert(layer) && bytes != (uint64_t) layout.fmt[i].bytes)) {
             err = "FileExpertSource: the native expert layout is invalid at layer " + std::to_string(layer);
             return false;
         }
-        layer_offsets[i] = layout.offset[i];
+        layer_offsets[i] = start;
         layer_blob_bytes[i] = bytes;
         if (per_expert && layout.has_per_expert(layer)) {
             uint64_t sum = 0;
             for (int64_t e = 0; e < n_expert; ++e) {
                 const uint64_t b = layout.blob_size(layer, e);
-                if (b == 0 || b > bytes || layout.blob_offset(layer, e) != at + sum) {
+                if (b == 0 || b > bytes || layout.blob_offset(layer, e) != start + sum) {
                     err = "FileExpertSource: the native expert layout is invalid at layer " + std::to_string(layer) +
                           " expert " + std::to_string(e);
                     return false;
@@ -287,6 +290,7 @@ bool FileExpertSource::open(const FileRange& experts, int64_t n_layers, int64_t 
                 expert_off[i * (size_t) n_expert + (size_t) e] = sum;
                 sum += b;
             }
+            if (repeat) continue;
             if (sum > want - at) {
                 err = "FileExpertSource: the native expert layout exceeds its declared size at layer " +
                       std::to_string(layer);
@@ -298,7 +302,7 @@ bool FileExpertSource::open(const FileRange& experts, int64_t n_layers, int64_t 
                 err = "FileExpertSource: the native expert layout is invalid at layer " + std::to_string(layer);
                 return false;
             }
-            const uint64_t layer_bytes = bytes * (uint64_t) n_expert;
+            const uint64_t layer_bytes = repeat ? 0 : bytes * (uint64_t) n_expert;
             if (at > want || layer_bytes > want - at) {
                 err = "FileExpertSource: the native expert layout exceeds its declared size at layer " +
                       std::to_string(layer);

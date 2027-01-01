@@ -287,8 +287,6 @@
 "  --mmap-experts       opt OUT of the default resident RAM copy, back to a file mapping.\n"
 "                       The A/B arm: the mmap's rate depends on the OS page cache holding\n"
 "                       the experts, so cold and warm runs differ.\n"
-"  --no-expert-dedup    give every layer its own experts in VRAM and RAM, even where a layer's bytes repeat an\n"
-"                       earlier layer's. The A/B arm of the default, which keeps such experts once.\n"
 "  --shared-expert-arena FILE  back the resident arena with one MAP_SHARED file.\n"
 "                       Put this file on /dev/shm, not ordinary SSD storage.\n"
 "                       A small header binds an existing backing file to the same model.\n"

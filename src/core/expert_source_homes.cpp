@@ -220,10 +220,10 @@ uint64_t FileExpertSource::top_up(const std::vector<std::pair<int32_t, int32_t>>
     const uint64_t usable = basalt::platform::ram_usable(hm, ram_res, pin);
     if (usable <= extra) return 0;
     // the experts no tier holds; what of them stays in the file keeps the file cache's floor free beside the reserve
-    const auto& lay = basalt::kernels::cpu::expert_layout();   // an alias layer's experts are its canonical layer's
+    const auto& lay = basalt::kernels::cpu::expert_layout();
     uint64_t want = 0;
     for (int32_t l = 0; l < (int32_t) n_layers_; ++l)
-        for (int32_t e = 0; !lay.is_alias(l) && e < (int32_t) n_expert_; ++e)
+        for (int32_t e = 0; !lay.is_repeat(l) && e < (int32_t) n_expert_; ++e)
             if (complement_offsets_[(size_t) l * (size_t) n_expert_ + (size_t) e] == kNoComplement && !skip(l, e))
                 want += blob_bytes_at(l, e);
     const uint64_t keep = file_cache_keep(hm, ram_res, pin, extra, want, file_cache_);
@@ -235,7 +235,7 @@ uint64_t FileExpertSource::top_up(const std::vector<std::pair<int32_t, int32_t>>
     std::vector<uint8_t> seen(complement_offsets_.size(), 0);
     uint64_t total = 0;
     auto consider = [&](int32_t l, int32_t e) {
-        if (l < 0 || e < 0 || l >= n_layers_ || e >= n_expert_ || lay.is_alias(l)) return true;
+        if (l < 0 || e < 0 || l >= n_layers_ || e >= n_expert_ || lay.is_repeat(l)) return true;
         const size_t i = (size_t) l * (size_t) n_expert_ + (size_t) e;
         if (seen[i]) return true;
         seen[i] = 1;

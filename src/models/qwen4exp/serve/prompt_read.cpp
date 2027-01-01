@@ -533,7 +533,7 @@ bool PromptRead::read(int64_t a0, int64_t b0, const std::function<void(int64_t)>
         bool lent = false;
         for (const PfPart& p : rt_.pf_parts) lent = lent || !p.lent.empty();
         // backing the slot's cells just before may have shrunk the cache: with an expert out, the windows wait for the layers
-        const bool home = experts_home(rt_.host_res, 0, rt_.g.n_layers * rt_.g.n_expert, basalt::kernels::cpu::expert_layout().phys);
+        const bool home = experts_home(rt_.host_res, 0, rt_.g.n_layers * rt_.g.n_expert);
         if (rt_.mail_.on() && ok && split.chunk <= 0 && !lent && home) rt_.beside_busy_.store(true, std::memory_order_release);
     });
     bool ran = true;

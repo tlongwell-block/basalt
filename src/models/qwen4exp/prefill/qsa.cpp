@@ -56,8 +56,7 @@ bool Prefill::Run::Chunk::use_sparse_history(const core::QsaState& st, int64_t g
     const double gdn_hide_ms = gdn_ahead > 0 ? (double) gdn_ahead * gdn_layer_ms : 0.0;
     double expert_pcie_ms = 0.0;
     if (gdn_ahead > 0 && m.src != nullptr && !g.dense() && g.n_expert > 0 && lay0.max_blob > 0) {
-        const int64_t stage_layers = std::max<int64_t>(1, LE - LB);
-        const int64_t total_exp = stage_layers * g.n_expert;
+        const int64_t total_exp = basalt::kernels::cpu::expert_layout().unique_experts(LB, std::max(LE, LB + 1));
         const int64_t res_slots = m.cache != nullptr ? std::min<int64_t>(m.cache->slots(), total_exp) : 0;
         const double ram_frac = (double) (total_exp - res_slots) / (double) total_exp;
         if (ram_frac > 0.0) {

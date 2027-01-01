@@ -188,7 +188,7 @@ bool Verifier::dm_init(std::string& err) {
         int64_t n_file = 0, n_off = 0;
         for (int64_t i = 0; i < LE; ++i) {
             const int64_t l = i / g.n_expert, e = i % g.n_expert;
-            if (lay.is_alias(l) || hits_.h_res[i] >= 0 || peer_holds(i)) continue;
+            if (lay.is_repeat(l) || hits_.h_res[i] >= 0 || peer_holds(i)) continue;
             ++n_off;
             int fd = -1;
             uint64_t off = 0;

@@ -186,16 +186,26 @@ bool Dflash2Drafter::draft(int sess, int32_t anchor, int64_t pos, cudaStream_t s
     const int64_t N = n_embd_;
     scratch_in_flight_ = true;
     scratch_stream_ = s;
-    h_meta_[0] = anchor;
-    for (int t = 0; t < B; ++t) h_meta_[1 + 3 * t] = h_meta_[2 + 3 * t] = h_meta_[3 + 3 * t] = (int32_t) (pos + t);
     if (!mask_x_set_) {   // the mask rows once: a draft gathers only its anchor
         const std::vector<int32_t> mk((size_t) D1, c_.mask_id);
         if (!draft_ok(cudaMemcpyAsync(tok_ + 1, mk.data(), (size_t) D1 * 4, cudaMemcpyHostToDevice, s), err)) return false;
         native_embed()->gather_dev(tok_ + 1, D1, mask_x_, s);
         mask_x_set_ = true;
     }
-    // the anchor, then 3 positions a row, in one copy (the mask rows' ids at tok_ + 1 are used once, above)
-    if (!draft_ok(cudaMemcpyAsync(tok_, h_meta_, (size_t) (1 + 3 * B) * 4, cudaMemcpyHostToDevice, s), err)) return false;
+    // the anchor, then 3 positions a row, through mapped memory on the compute stream: a copy engine would queue them behind
+    // the experts being swapped (the mask rows' ids at tok_ + 1 are used once, above)
+    h_solo_->meta[0] = anchor;
+    for (int t = 0; t < B; ++t)
+        h_solo_->meta[1 + 3 * t] = h_solo_->meta[2 + 3 * t] = h_solo_->meta[3 + 3 * t] = (int32_t) (pos + t);
+    h_solo_->draw.alternate = nullptr;
+    if (++h_solo_->seq == 0u) ++h_solo_->seq;
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    basalt::platform::store_fence();
+    {
+        kernels::MappedSegs sg;
+        sg.add(tok_, m_solo_->meta, (int64_t) (1 + 3 * B));
+        kernels::copy_i32_segs_from_mapped(sg, s);
+    }
     const int32_t* pos3 = tok_ + 1;
     // a window keeps drafts (scored tokens), then the anchor: the one kept token the rows may lack
     if (vocab_map_.on() && !send_vocab(&anchor, 1, s, err)) return false;
@@ -228,9 +238,10 @@ bool Dflash2Drafter::draft(int sess, int32_t anchor, int64_t pos, cudaStream_t s
     // a sampled draft draws per request, so its head runs outside the graphs
     if (draw_in != nullptr && draw_in->temperature > 0.0f) part(c_.layers, s, draw_in);
     else run_part(c_.layers, s);
-    if (!draft_ok(cudaMemcpyAsync(h_ids_, solo_ids_, (size_t) D1 * 4, cudaMemcpyDeviceToHost, s), err) ||
-        !draft_ok(cudaMemcpyAsync(h_conf_, conf_, (size_t) D1 * 4, cudaMemcpyDeviceToHost, s), err)) return false;
+    // the result takes the same way back, then the number take() waits for
+    kernels::draft_finish_signal(solo_ids_, conf_, m_solo_->ids, m_solo_->conf, D1, &m_solo_->done, &m_solo_->seq, s);
     if (cudaGetLastError() != cudaSuccess) { err = "dflash2: draft failed on the device"; return false; }
+    solo_signalled_ = true;
     ms_draft += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     // Only a completed solo draft warms the kernels the graphs use.
     if (parts_.empty()) parts_.assign((size_t) c_.layers + 1, nullptr);

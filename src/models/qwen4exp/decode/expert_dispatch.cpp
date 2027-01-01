@@ -39,9 +39,9 @@
 
 namespace basalt::core {
 
-// The first row of the running layer's experts in the residency and usage tables (an alias layer's: its canonical one's).
+// The first row of the running layer's experts in the residency and usage tables (a repeated layer's: its home layer's).
 static size_t row_base(const ExpertDispatch& d) {
-    return (size_t) basalt::kernels::cpu::expert_layout().phys_layer(d.layers) * (size_t) d.n_expert;
+    return (size_t) basalt::kernels::cpu::expert_layout().home_layer(d.layers) * (size_t) d.n_expert;
 }
 
 // ================================ THE ADAPTER ================================
@@ -436,7 +436,7 @@ void expert_hit_run(void* user, void* stream, HitPhase phase, const int32_t* ids
             const int64_t e = ids[i];
             d.is_hit[(size_t) i] = 0;
             if (e < 0 || e >= d.n_expert) continue;   // out of range: the pool refuses it, with a message
-            const int64_t home = basalt::kernels::cpu::expert_layout().phys_layer(d.layers);
+            const int64_t home = basalt::kernels::cpu::expert_layout().home_layer(d.layers);
             int32_t slot = d.cache->slot_of(home, e);
             if (slot == kNotResident) {
                 const int32_t cand = d.cache->admit(home, e);

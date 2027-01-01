@@ -93,7 +93,7 @@ int dispatch(Context& context) {
         // the arena holds every expert in RAM (opening it fails when it cannot), so nothing it serves is file-backed
         const bool arena_ok = srcp == &arena_src && arena_src.mapped();
         for (int64_t l = 0; l < g.n_layers; ++l) {
-            if (basalt::kernels::cpu::expert_layout().is_alias(l)) continue;   // held once, by its canonical layer
+            if (basalt::kernels::cpu::expert_layout().is_repeat(l)) continue;   // held once, in its home layer's places
             for (int64_t e = 0; e < g.n_expert; ++e) {
                 const uint64_t blob = basalt::kernels::cpu::expert_layout().blob_size(l, e);
                 const size_t i = (size_t) (l * g.n_expert + e);
@@ -113,7 +113,7 @@ int dispatch(Context& context) {
                 }
             }
         }
-        const int64_t n_experts = basalt::kernels::cpu::expert_layout().unique_layers(0, g.n_layers) * g.n_expert;
+        const int64_t n_experts = basalt::kernels::cpu::expert_layout().unique_experts(0, g.n_layers);
         tier_spill = {n_file, n_experts, b_file};
         const double total = (double) (b_vram + b_peer + b_ram + b_top + b_file);
         if (total <= 0.0) return;

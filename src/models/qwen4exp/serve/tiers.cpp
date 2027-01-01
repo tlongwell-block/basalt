@@ -638,7 +638,7 @@ bool Engine::xq_drain() {
 
 int Engine::init_tiers() {
     all_experts_resident = tp.active || (!host_res.empty() &&
-        experts_home(host_res, 0, (int64_t) host_res.size(), basalt::kernels::cpu::expert_layout().phys));
+        experts_home(host_res, 0, (int64_t) host_res.size()));
     if (usage_counts_wanted(o.adapt_every, o.adapt_swaps, all_experts_resident, multi_gpu, kv_floor))
         drive.d.usage.assign((size_t) (g.n_layers * g.n_expert), 0.0f);
 

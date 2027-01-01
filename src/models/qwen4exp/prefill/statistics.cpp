@@ -6,9 +6,7 @@
 #include "basalt/core/on_device.hpp"
 #include "basalt/models/qwen4exp/kernels/ngram.hpp"
 #include "basalt/models/qwen4exp/decode/layer.hpp"
-#include "basalt/core/expert_dedup.hpp"
 #include "basalt/core/peer_experts.hpp"
-#include "basalt/kernels/cpu/expert_layout.hpp"
 #include "basalt/log.hpp"
 #include <algorithm>
 #include <vector>
@@ -46,11 +44,12 @@ bool Prefill::route_hist_take(std::vector<uint32_t>& out, int64_t& tokens) {
         std::vector<uint32_t> h((size_t) m.hist_n);
         if (basalt::core::device_copy(h.data(), m.hist, (size_t) m.hist_n * 4, cudaMemcpyDeviceToHost) != cudaSuccess) return false;
         if (out.size() != h.size()) out.assign(h.size(), 0u);
-        for (size_t i = 0; i < h.size(); ++i) out[i] += h[i];
+        for (int64_t l = 0; l < m.g->n_layers; ++l)
+            for (int64_t e = 0; e < m.g->n_expert; ++e)
+                out[(size_t) (m.res_base(l) + e)] += h[(size_t) (l * m.g->n_expert + e)];
         tokens = std::max(tokens, m.hist_tokens);
     }
     if (next_ != nullptr) next_->route_hist_take(out, tokens);
-    basalt::core::fold_alias_rows(basalt::kernels::cpu::expert_layout().phys, out);   // counted by layer, used by place
     return true;
 }
 

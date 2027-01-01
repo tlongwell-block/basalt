@@ -356,8 +356,8 @@ public:
     // buffer and calls `stage_exchange`: `out` is then read from that buffer, and `in` still from here (the CPU
     // computes both until the swap lands).  Once the slot copy has landed, `commit_exchanges` moves `out` into
     // `in`'s place, so the copy keeps holding exactly the experts the GPU does not - with no read of the file.
-    /// Whether the compact copy holds `(layer, expert)`.  This and the place bookkeeping below take the layer as it is:
-    /// an alias layer (expert_dedup.hpp) has no place.  `blob` and the other readers above follow it to its canonical one.
+    /// Whether the compact copy holds `(layer, expert)`.  A repeated layer (ExpertLayout::home) has no places of its
+    /// own: this and the calls below take its home layer, and the readers (`blob` and the like) find it themselves.
     bool has_resident(int64_t layer, int64_t expert) const;
     /// Whether `(layer, expert)` sits in the region added after the load (the RAM top-up) rather than the loaded copy.
     bool resident_in_top_up(int64_t layer, int64_t expert) const;
@@ -604,7 +604,7 @@ private:
     void* arena_ = nullptr;          ///< the PinnedArena, owned
     platform::MappedFile map_;       ///< the arena file, mapped read-only (not the PinnedArena)
     std::vector<const uint8_t*> dev_slice_;   ///< device alias of each registered slice (or of the whole range)
-    uint64_t slice_bytes_ = 0;
+    std::vector<uint64_t> slice_at_;          ///< where each of them starts in the arena
     const uint8_t* base_ = nullptr;
     int64_t blobs_ = 0;
     int64_t n_expert_ = 0;

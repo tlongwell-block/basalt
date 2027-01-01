@@ -56,7 +56,7 @@ static void hc_pf_next(basalt::kernels::HcFusedArgs& h, const WeightRef* wd, con
 // pre(l, group): up to the ring
 bool Verifier::WindowRecorder::pre(int64_t l) {
     using namespace basalt::kernels;
-    const int64_t xl = basalt::kernels::cpu::expert_layout().phys_layer(l);   // whose rows hold this layer's experts
+    const int64_t row = basalt::kernels::cpu::expert_layout().home_row(l);   // of this layer's experts in the residency tables
     const int n = T;
     stamp(l, 0);
     if (l == 0 && v_.fork_offsets(n)) v_.fork_ready_[n] = true;
@@ -475,7 +475,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
             PdlScope ps(pdl);   // after the hc read's last kernel (the fork adds no node on this stream)
             ResidentPlanArgs pa;
             if (route_planned) {
-                pa.res = v_.hits_.d_res + xl * g.n_expert; pa.n_expert = (int) g.n_expert;
+                pa.res = v_.hits_.d_res + row; pa.n_expert = (int) g.n_expert;
                 pa.cache_base = v_.hits_.cache_base; pa.slot_off = v_.slot_off_d_; pa.blob = (long long) v_.hits_.blob;
                 pa.plan = v_.plan_; pa.capx = (long long) v_.max_t_ * K; pa.plan_err = v_.m_plan_err_;
                 pa.tally = v_.tally_ != nullptr ? v_.tally_ + l * g.n_expert : nullptr;
@@ -483,7 +483,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
             if ((sh_pair && route_planned && v_.route_done_ != nullptr &&
                  native_router_pair_plan_supported((int) N, (int) NE, (int) K, n)) || dm_pair) {
                 if (dm_pair) {
-                    pa.res = v_.dm_->res0 + xl * g.n_expert; pa.n_expert = (int) g.n_expert;
+                    pa.res = v_.dm_->res0 + row; pa.n_expert = (int) g.n_expert;
                     pa.cache_base = v_.hits_.cache_base; pa.slot_off = v_.dm_->slot_off;
                     pa.blob = (long long) v_.hits_.blob;
                     pa.dm_plan = v_.dm_->plan;
@@ -518,7 +518,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
     }
     if (dm && (v_.route_prior_ > 0.0f || v_.route_tail_skip_ > 0) && n * (int) K <= kDmCap) {   // opt-in routing changes
         ResidentTabs held;
-        held.add(v_.dm_->res0 + xl * g.n_expert);
+        held.add(v_.dm_->res0 + row);
         if (v_.dm_->pdev >= 0) held.add(v_.dm_->res1 + l * g.n_expert);
         for (const DecMoe::XPeer& x : v_.dm_->xp) held.add(x.res + l * g.n_expert);
         PdlScope pt(false);
@@ -544,7 +544,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
         DmRouteArgs ra;
         ra.ids = v_.ids_; ra.x = xm; ra.n_tok = n; ra.k = (int) K; ra.n_embd = (int) N;
         ra.n_expert = (int) g.n_expert; ra.layer = (int) l;
-        ra.res0 = v_.dm_->res0 + xl * g.n_expert;
+        ra.res0 = v_.dm_->res0 + row;
         ra.res1 = v_.dm_->pdev >= 0 ? v_.dm_->res1 + l * g.n_expert : nullptr;
         ra.cache_base = v_.hits_.cache_base; ra.slot_off = v_.dm_->slot_off; ra.blob = (long long) v_.hits_.blob;
         ra.plan = v_.dm_->plan; ra.xq = v_.nat_xq_;
@@ -588,17 +588,17 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
         if (!glue_on && !dm_pair) dec_moe_route(ra, cs);
     } else if (route_planned) {
     } else if (v_.ar_on()) {
-        resident_plan(v_.ids_, n * (int) K, (int) K, v_.hits_.d_res + xl * g.n_expert, (int) g.n_expert,
+        resident_plan(v_.ids_, n * (int) K, (int) K, v_.hits_.d_res + row, (int) g.n_expert,
                       v_.hits_.cache_base, v_.slot_off_d_, (long long) v_.hits_.blob,
                       v_.plan_, (long long) v_.max_t_ * K, nullptr, 0, cs,
                       v_.m_plan_err_, v_.tally_ != nullptr ? v_.tally_ + l * g.n_expert : nullptr);
     } else {
         if (v_.device_plan_)   // every routed expert resident: this group's plan without the host
-            resident_plan(v_.ids_, n * (int) K, (int) K, v_.hits_.d_res + xl * g.n_expert, (int) g.n_expert,
+            resident_plan(v_.ids_, n * (int) K, (int) K, v_.hits_.d_res + row, (int) g.n_expert,
                           v_.hits_.cache_base, v_.slot_off_d_, (long long) v_.hits_.blob,
                           v_.plan_, (long long) v_.max_t_ * K, v_.skip_,
                           (uint32_t) (l - v_.lb_ + 1), cs);
-        const int32_t* layer_res = v_.hits_.d_res != nullptr ? (v_.hits_.d_res + xl * g.n_expert) : nullptr;
+        const int32_t* layer_res = v_.hits_.d_res != nullptr ? (v_.hits_.d_res + row) : nullptr;
         doorbell_publish_res(xm, v_.ids_, layer_res, (int) g.n_expert, (int64_t) n * N, (int64_t) n * K,
                              v_.m_x_, v_.m_ids_, v_.m_seq_, cs);
     }

@@ -11,11 +11,12 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-# (`agnes_pro`: Agnes-3.1-Pro, Flash-Next's widths over more layers, whose config renames the model and its layer types)
-TEXT_TYPES = ("qwen4_moe", "qwen4_moe_text", "qwen4_exp", "qwen4_exp_text", "qwen4", "qwen4_text", "agnes_pro", "agnes_pro_text")
+# agnes_pro: Agnes-3.1-Pro, Flash-Next's widths over more layers, whose config renames the model and its layer types
+TEXT_TYPES = ("qwen4_moe", "qwen4_moe_text", "qwen4_exp", "qwen4_exp_text", "qwen4", "qwen4_text", "agnes_pro",
+              "agnes_pro_text")
 DENSE_TYPES = ("qwen4", "qwen4_text")   # the dense architecture: Qwen4-Exp's layers with a gated MLP in place of the routed experts and PLE
 LINEAR, QSA = "linear_attention", "indexed_attention"
-# the layer type of the QSA layers in a released config ("full_attention") and in transformers' ("indexed_attention")
+# the layer types' names in a released config ("full_attention"), transformers' ("indexed_attention") and Agnes-3.1-Pro's
 QSA_NAMES = ("full_attention", "indexed_attention", "agnes_global_attention")
 LINEAR_NAMES = ("linear_attention", "agnes_delta_attention")
 

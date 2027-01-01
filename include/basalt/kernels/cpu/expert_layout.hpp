@@ -8,6 +8,7 @@
 #include "basalt/kernels/cpu/expert.hpp"
 #include "basalt/kernels/cpu/native_expert.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -26,17 +27,26 @@ struct ExpertLayout {
     /// model keeps the slot-stride path with no extra storage.  `expert_off` is relative to the layer's `offset`.
     std::vector<std::vector<uint64_t>> expert_off, expert_bytes;
     std::vector<std::vector<int>> expert_gu_type, expert_d_type, expert_up_type;
-    /// Per layer: the layer whose places its experts use, an earlier one when their bytes are equal
-    /// (core/expert_dedup.hpp has the rules).  Empty: every layer its own.
-    std::vector<int32_t> phys;
+    /// Per layer: the earlier layer whose experts it repeats (v9 stores them once), or itself.  Empty: no layer repeats.
+    /// Tables of one row per layer (residency, usage, RAM places) hold a repeated expert in its home layer's row only.
+    std::vector<int32_t> home;
 
-    int64_t phys_layer(int64_t layer) const { return phys.empty() ? layer : phys[(size_t) layer]; }
-    bool is_alias(int64_t layer) const { return phys_layer(layer) != layer; }
-    /// The layers of [lo, hi) with experts of their own.
-    int64_t unique_layers(int64_t lo, int64_t hi) const {
+    int64_t home_layer(int64_t layer) const { return home.empty() ? layer : home[(size_t) layer]; }
+    bool is_repeat(int64_t layer) const { return home_layer(layer) != layer; }
+    int64_t home_row(int64_t layer) const { return home_layer(layer) * n_expert; }
+    /// The distinct experts of the layers [lo, hi).
+    int64_t unique_experts(int64_t lo, int64_t hi) const {
         int64_t n = 0;
-        for (int64_t l = lo; l < hi; ++l) n += is_alias(l) ? 0 : 1;
+        for (int64_t l = lo; l < hi; ++l) n += is_repeat(l) ? 0 : n_expert;
         return n;
+    }
+
+    /// Copies each home layer's row of such a table to the layers that repeat it.
+    template <class T>
+    void fill_repeats(std::vector<T>& rows) const {
+        for (size_t l = 0; l < home.size(); ++l)
+            if (is_repeat((int64_t) l))
+                std::copy_n(rows.begin() + home_row((int64_t) l), n_expert, rows.begin() + (int64_t) l * n_expert);
     }
 
     uint64_t blob_bytes(int64_t layer) const { return bytes[(size_t) layer]; }
@@ -127,9 +137,8 @@ const ExpertLayout& expert_layout();
 /// `n_embd` / `n_ff` / `swiglu_limit`: the model's expert geometry.
 bool expert_layout_load_text(const std::string& text, int64_t n_layers, int64_t n_expert, std::string& err,
                              int64_t n_embd, int64_t n_ff, float swiglu_limit = 0.f);
-/// Makes layers aliases of earlier ones (`phys` per layer, find_duplicate_expert_layers); loading a layout clears it.
-/// Before anything is placed: the tiers are sized and filled by the map.
-void expert_layout_set_phys(std::vector<int32_t> phys);
+/// Gives every layer places of its own again: several cards place experts by layer.  Before anything is placed.
+void expert_layout_split_repeats();
 /// The layout of a model with no routed experts (a dense model): `n_layers` layers, no expert, every blob 0 bytes, nothing native.
 void expert_layout_none(int64_t n_layers);
 /// `full` with n_ff halved (512 -> 256) in `half`, the process-wide layout untouched; refuses what `expert_layout_halve_ff` does.
@@ -149,6 +158,6 @@ private:
     ExpertLayout before_;
 };
 /// The newest layout version this engine reads.
-inline constexpr int kExpertLayoutVersion = 8;   // v6: NVFP4 scale tail; v7: up_type column; v8: per-expert types/sizes
+inline constexpr int kExpertLayoutVersion = 9;   // v6: NVFP4 scale tail; v7: up_type column; v8: per-expert types/sizes; v9: repeats
 
 }  // namespace basalt::kernels::cpu

@@ -89,21 +89,20 @@ python3 tools/convert/convert.py --checkpoint agnes --ple-q bf16 --expert-device
     --out Agnes-3.1-Pro-NVFP4.basalt --name "Agnes-3.1-Pro NVFP4"
 ```
 
-The checkpoint's `rope_scaling` goes into the pack as `qwen4exp.rope.scaling.*`, which the engine reads at load.
+The YaRN scaling of the config's `rope_parameters` goes into the pack as `qwen4exp.rope.scaling.*`, which the engine reads at load.
 
 `data/profiles/qwen4exp-56x512.prof` is Flash-Next's expert ranking over the 56 layers: each layer has the ranking of the
 Flash-Next layer it came from (24 to 31 are 20 to 23 twice, 32 to 55 are 24 to 47).
 
 Flash-Next's DFlash 2 drafter ([incoai/Qwen3.8-Flash-Next-DFlash2](https://huggingface.co/incoai/Qwen3.8-Flash-Next-DFlash2))
 drafts for it once the drafter reads the layers its own became. In its `config.json`, set `target_layer_ids` to
-`[5, 15, 33, 43, 53]` (from `[5, 15, 25, 35, 45]`) and `num_target_layers` to 56, then add it to the pack:
+`[5, 15, 33, 43, 53]` (from `[5, 15, 25, 35, 45]`), then add it to the pack:
 
 ```sh
 python3 tools/convert/convert.py --drafter dflash2 --drafter-hc-mean --into Agnes-3.1-Pro-NVFP4.basalt --undo-dir undo
 ```
 
-With the ids unchanged the pack still loads, but on `basalt-bench`'s structured prompts 31% of the drafts are accepted
-instead of 97%, and decode is slower than with no drafter.
+With the ids unchanged the pack still loads, but most drafts are refused.
 
 ## Scaled FP8 embedding tables
 

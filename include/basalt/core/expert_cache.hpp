@@ -51,6 +51,10 @@ std::vector<std::pair<int32_t, int32_t>> rank_learned_profile(int64_t n_layers, 
                                                               const std::vector<double>& heat,
                                                               const std::vector<std::pair<int32_t, int32_t>>& prior);
 
+/// A ranked list of every layer as one of the distinct experts: a repeated layer's pair (ExpertLayout::home) becomes its
+/// home layer's, and the first place of each is kept.
+void rank_distinct_experts(std::vector<std::pair<int32_t, int32_t>>& ranked);
+
 /// Builds the flat `[n_layers][n_expert]` rank table (rank -> expert, in the order the profile's pairs come) for
 /// the layers `[layer_lo, layer_lo + n_layers)` of a full profile's ranked `(layer, expert)` pairs covering
 /// `total_layers`.  `layer_lo == 0, n_layers == total_layers`: the whole profile's table.  A `--gpu-mode split`

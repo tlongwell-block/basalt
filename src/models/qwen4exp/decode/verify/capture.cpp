@@ -31,7 +31,7 @@ bool Verifier::refresh_ar(std::string& err) {
     const int64_t ne = g_->n_expert;
     int32_t lo = 0;
     for (int64_t l = lb_; l < (le_ < 0 ? g_->n_layers : le_); ++l) {
-        const int32_t* r = hits_.h_res + basalt::kernels::cpu::expert_layout().phys_layer(l) * ne;
+        const int32_t* r = hits_.h_res + basalt::kernels::cpu::expert_layout().home_row(l);
         for (int64_t e = 0; e < ne; ++e) lo = std::min(lo, r[e]);
     }
     const bool off = lo < 0;

@@ -151,18 +151,22 @@ def tokenizer_kv(ck: Checkpoint, pre_name: str = "qwen35", split: str = QWEN35_H
 
 
 def rope_scaling_kv(rope: dict, prefix: str) -> dict:
-    """The `rope.scaling.*` keys of a config's rope_parameters (none for the plain rotation): what the engine starts with when no
-    --rope-scaling flag is given.  The engine derives YaRN's other constants, so a config that sets one is refused."""
+    """The `rope.scaling.*` keys of a config's rope_parameters (none for the plain rotation): what the engine starts
+    with when no --rope-scaling flag is given.  The engine derives YaRN's other constants, so a config that sets one to
+    another value is refused."""
     kind = rope.get("rope_type", rope.get("type", "default"))
     if kind == "default":
         return {}
     if kind not in ("linear", "yarn"):
         raise S.ConvertError(f"config.json: rope_type {kind!r}, the engine runs default, linear and yarn")
-    own = [k for k, v in (("beta_fast", 32), ("beta_slow", 1), ("attention_factor", None)) if rope.get(k, v) not in (v, None)]
+    fixed = {"beta_fast": 32, "beta_slow": 1, "attention_factor": None, "mscale": None, "mscale_all_dim": None}
+    own = [k for k, v in fixed.items() if rope.get(k) not in (v, None)]
     if own:
         raise S.ConvertError(f"config.json: rope_parameters sets {', '.join(own)}, which a pack does not carry")
+    if rope.get("factor") is None:
+        raise S.ConvertError(f"config.json: rope_parameters has rope_type {kind!r} and no factor")
     kv = {prefix + "rope.scaling.type": kind, prefix + "rope.scaling.factor": f32(rope["factor"])}
-    if "original_max_position_embeddings" in rope:
+    if rope.get("original_max_position_embeddings") is not None:
         kv[prefix + "rope.scaling.original_context_length"] = int(rope["original_max_position_embeddings"])
     return kv
 

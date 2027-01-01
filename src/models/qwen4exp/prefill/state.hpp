@@ -41,8 +41,9 @@ struct Prefill::Impl {
     core::ExpertSource* src = nullptr;
     const core::ExpertCache* cache = nullptr;
     const int32_t* host_res = nullptr;
-    /// The first row of layer `l`'s experts in host_res (an alias layer's: its canonical one's).
-    int64_t res_base(int64_t l) const { return basalt::kernels::cpu::expert_layout().phys_layer(l) * g->n_expert; }
+    /// The layer that holds layer `l`'s experts, and their first row in host_res.
+    int64_t home(int64_t l) const { return basalt::kernels::cpu::expert_layout().home_layer(l); }
+    int64_t res_base(int64_t l) const { return home(l) * g->n_expert; }
     int64_t T = 0, T_max = 0;
     bool borrowed = false;
     uint32_t* hist = nullptr;                // routed-entry counts per (layer, expert); see route_hist_reset
