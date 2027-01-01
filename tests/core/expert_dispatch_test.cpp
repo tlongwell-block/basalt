@@ -52,8 +52,12 @@ int main() {
         if (!job_of_clean(d)) return fail("job_of after the early return");
     }
 
-    // window 2, same object with the failure cleared: a device plan and no residency table.
-    {
+    // window 2, same object with the failure cleared: a device plan and no residency table.  Then again with layer 1 repeating
+    // layer 0, whose row of the usage table it shares.
+    for (const int64_t home : {1, 0}) {
+        auto layout = basalt::kernels::cpu::expert_layout();
+        layout.home = {0, (int32_t) home};
+        const basalt::kernels::cpu::ExpertLayoutScope scope(layout);
         ExpertDispatch d;
         d.n_expert = kNE;
         d.layers = 1;
@@ -76,7 +80,7 @@ int main() {
         if (d.usage_weight != 1.0f) return fail("ordinary routing weight");
         d.usage_weight = 0.5f;
         basalt::core::expert_pool_dispatch_multi(d, x.data(), ids, 1, 1, out.data());
-        if (d.usage[kNE + 5] != 0.5f) return fail("one weighted route at its layer and expert");
+        if (d.usage[(size_t) (home * kNE + 5)] != 0.5f) return fail("one weighted route at its home layer and expert");
         if (!d.failed || d.fail_layer != 1 || d.fail_expert != 5) return fail("the missing blob under a plan");
         if (!job_of_clean(d)) return fail("job_of after the second early return");
     }
