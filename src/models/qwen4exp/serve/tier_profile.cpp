@@ -1,5 +1,7 @@
 // src/models/qwen4exp/serve/tier_profile.cpp - tier profile operations.
 #include "basalt/models/qwen4exp/shared_names.hpp"
+#include "basalt/core/expert_dedup.hpp"
+#include "basalt/kernels/cpu/expert_layout.hpp"
 #include "session.hpp"
 #include "tier_profile.hpp"
 
@@ -17,11 +19,16 @@ void Session::between_requests() {
 // done - its expert is resident once the copy lands.  `why`: for the log.
 void Engine::save_profile(const char* why) {
     if (heat.empty()) return;
-    const std::vector<uint8_t> resident =
+    std::vector<uint8_t> resident =
         profile_residency(g.n_expert, host_res, pending, xq_stage, xq, xq_copy_ok,
                           loan_return_.state.entries, loan_return_.state.published);
+    // the file ranks every layer, aliases too, so a start with or without --no-expert-dedup reads it
+    const std::vector<int32_t>& phys = basalt::kernels::cpu::expert_layout().phys;
+    basalt::core::copy_to_alias_rows(phys, resident);
+    std::vector<double> by_layer = heat;
+    basalt::core::share_heat_with_aliases(phys, by_layer);
     std::string e;
-    const auto ranked = basalt::core::rank_learned_profile(g.n_layers, g.n_expert, resident, heat,
+    const auto ranked = basalt::core::rank_learned_profile(g.n_layers, g.n_expert, resident, by_layer,
                                                            profile_loaded);
     if (basalt::core::write_expert_profile(o.expert_profile_save, o.model, g.n_layers, g.n_expert, ranked, e))
         basalt::log::info("basalt serve", "expert profile saved to %s (%s)", o.expert_profile_save.c_str(),

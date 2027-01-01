@@ -356,7 +356,8 @@ public:
     // buffer and calls `stage_exchange`: `out` is then read from that buffer, and `in` still from here (the CPU
     // computes both until the swap lands).  Once the slot copy has landed, `commit_exchanges` moves `out` into
     // `in`'s place, so the copy keeps holding exactly the experts the GPU does not - with no read of the file.
-    /// Whether the compact copy holds `(layer, expert)`.
+    /// Whether the compact copy holds `(layer, expert)`.  This and the place bookkeeping below take the layer as it is:
+    /// an alias layer (expert_dedup.hpp) has no place.  `blob` and the other readers above follow it to its canonical one.
     bool has_resident(int64_t layer, int64_t expert) const;
     /// Whether `(layer, expert)` sits in the region added after the load (the RAM top-up) rather than the loaded copy.
     bool resident_in_top_up(int64_t layer, int64_t expert) const;

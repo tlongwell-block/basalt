@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <utility>
 #include <vector>
 #include "basalt/platform/compiler.hpp"
 #include <sstream>
@@ -43,6 +44,8 @@ bool intel_fast_pdep_signature(unsigned family, unsigned model) {
 }  // namespace
 
 const ExpertLayout& expert_layout() { return g_layout; }
+
+void expert_layout_set_phys(std::vector<int32_t> phys) { g_layout.phys = std::move(phys); }
 
 void expert_layout_none(int64_t n_layers) {
     ExpertLayout L;

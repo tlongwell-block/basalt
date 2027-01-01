@@ -50,6 +50,7 @@ bool Verifier::WindowRecorder::post(int64_t l) {
     float* hit_out = v_.hit_out_;
     float* parts_out = v_.parts_;
     const auto& lay = basalt::kernels::cpu::expert_layout();
+    const int64_t xl = lay.phys_layer(l);   // whose rows hold this layer's experts
     const bool v8_stq = lay.native && lay.has_per_expert(l) && v_.v8_descs_ != nullptr &&
                         basalt::kernels::cpu::stq_pair_supported(lay.gu_type(l, 0));
     const Exl3ExpertDesc* v8_layer_descs =
@@ -103,7 +104,7 @@ bool Verifier::WindowRecorder::post(int64_t l) {
             tiles(P->ptr, P->start, P->counts, P->dst, P->tok, parts_out);
         } else if (glue_on) {
             DmGlueArgs ga;
-            ga.ids = v_.ids_; ga.ptab = v_.dm_->ptab0 + l * g.n_expert;
+            ga.ids = v_.ids_; ga.ptab = v_.dm_->ptab0 + xl * g.n_expert;
             ga.n_tok = n; ga.k = (int) K; ga.n_expert = (int) g.n_expert;
             ga.plan = P; ga.xq = v_.nat_xq_;
             { ga.ring_on = true; ga.ring = glue_ring; }
@@ -226,7 +227,7 @@ bool Verifier::WindowRecorder::post(int64_t l) {
                     const WeightRef* w = nv.get(nm);
                     if (w != nullptr) add(w->data, w->bytes);
                 }
-                pf.ids = v_.ids_; pf.n_ids = n * (int) K; pf.n_expert = (int) g.n_expert; pf.ptab = v_.dm_->ptab0 + l * g.n_expert;
+                pf.ids = v_.ids_; pf.n_ids = n * (int) K; pf.n_expert = (int) g.n_expert; pf.ptab = v_.dm_->ptab0 + xl * g.n_expert;
             }
             cudaEventRecord(v_.lz_fork_, cs);
             cudaStreamWaitEvent(v_.lz_s_, v_.lz_fork_, 0);

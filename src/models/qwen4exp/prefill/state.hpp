@@ -7,6 +7,7 @@
 #include "basalt/models/qwen4exp/prefill/kernels.hpp"
 #include "basalt/models/qwen4exp/decode/mtp.hpp"
 #include "basalt/models/qwen4exp/decode/layout.hpp"
+#include "basalt/kernels/cpu/expert_layout.hpp"
 #include "basalt/kernels/cpu/pool.hpp"
 #include "basalt/kernels/stq_dense.hpp"
 #include "basalt/models/qwen4exp/geometry.hpp"
@@ -40,6 +41,8 @@ struct Prefill::Impl {
     core::ExpertSource* src = nullptr;
     const core::ExpertCache* cache = nullptr;
     const int32_t* host_res = nullptr;
+    /// The first row of layer `l`'s experts in host_res (an alias layer's: its canonical one's).
+    int64_t res_base(int64_t l) const { return basalt::kernels::cpu::expert_layout().phys_layer(l) * g->n_expert; }
     int64_t T = 0, T_max = 0;
     bool borrowed = false;
     uint32_t* hist = nullptr;                // routed-entry counts per (layer, expert); see route_hist_reset

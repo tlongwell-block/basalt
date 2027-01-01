@@ -1,4 +1,6 @@
+#include "basalt/core/expert_dedup.hpp"
 #include "basalt/core/load_progress.hpp"
+#include "basalt/kernels/cpu/expert_layout.hpp"
 #include "basalt/model/rope_flags.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "models/qwen4exp/meta.hpp"
@@ -141,6 +143,8 @@ int model(Context& context) {
     // in `profile` below).  Empty without --expert-profile-save.
     std::vector<std::pair<int32_t, int32_t>> profile_loaded;
     if (!o.expert_profile_save.empty()) profile_loaded = profile;
+    // the tiers place each distinct expert once, as hot as all the layers that use it
+    profile = basalt::core::canonical_profile(profile, basalt::kernels::cpu::expert_layout().phys, g.n_expert);
 
     if (context.tp != nullptr && context.tp->active) context.tp->g_full = g;
     context.g = &g;

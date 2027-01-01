@@ -50,6 +50,7 @@ struct Options : CommonOptions {
     bool graph_only = false;
     bool gpu_only_full = false;   ///< pre + post + head, the true per-token GPU floor
     std::string shared_expert_arena; ///< optional file backing for the resident arena shared by processes
+    bool no_expert_dedup = false; ///< keep every layer's experts even where they repeat an earlier layer's (for comparison)
     bool resident_cpu_experts = false; ///< mmap-backed static-cache misses copied into ordinary RAM
     /// `--resident-experts` (the low-RAM resident mode): `--resident-cpu-experts` with the copy
     /// page-locked when the driver allows (else locked in the working set), the RAM reserve as headroom, and plain mmap

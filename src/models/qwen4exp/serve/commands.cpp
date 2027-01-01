@@ -49,13 +49,14 @@ bool Engine::expert_map(int64_t& total, std::vector<uint8_t>& homes, std::vector
     for (int l = 0; l < (int) g.n_layers; ++l)
         for (int e = 0; e < (int) g.n_expert; ++e) {
             const int64_t p = (int64_t) l * g.n_expert + e;
-            bool on_gpu = (size_t) p < host_res.size() && host_res[(size_t) p] >= 0;
+            const int64_t xl = basalt::kernels::cpu::expert_layout().phys_layer(l), xp = xl * g.n_expert + e;   // where it is held
+            bool on_gpu = (size_t) xp < host_res.size() && host_res[(size_t) xp] >= 0;
             if (tp.active) on_gpu = on_gpu || ((size_t) p < tp.host_res.size() && tp.host_res[(size_t) p] >= 0);
             for (const auto& st : stages) on_gpu = on_gpu || st->cache.slot_of(l, e) >= 0;
             bool on_peer = peer.valid() && peer.has(l, e);
             for (const auto& xpe : xpeers) on_peer = on_peer || (xpe->valid() && xpe->has(l, e));
             pair_home[(size_t) p] = (uint8_t) (on_gpu ? basalt::core::ExpertHome::Vram : on_peer ? basalt::core::ExpertHome::Peer
-                                               : arena || (ram_ok && src.has_resident(l, e)) ? basalt::core::ExpertHome::Ram
+                                               : arena || (ram_ok && src.has_resident(xl, e)) ? basalt::core::ExpertHome::Ram
                                                                                              : basalt::core::ExpertHome::File);
         }
     std::vector<uint32_t> lookups;

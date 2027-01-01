@@ -6,7 +6,9 @@
 #include "basalt/core/on_device.hpp"
 #include "basalt/models/qwen4exp/kernels/ngram.hpp"
 #include "basalt/models/qwen4exp/decode/layer.hpp"
+#include "basalt/core/expert_dedup.hpp"
 #include "basalt/core/peer_experts.hpp"
+#include "basalt/kernels/cpu/expert_layout.hpp"
 #include "basalt/log.hpp"
 #include <algorithm>
 #include <vector>
@@ -48,6 +50,7 @@ bool Prefill::route_hist_take(std::vector<uint32_t>& out, int64_t& tokens) {
         tokens = std::max(tokens, m.hist_tokens);
     }
     if (next_ != nullptr) next_->route_hist_take(out, tokens);
+    basalt::core::fold_alias_rows(basalt::kernels::cpu::expert_layout().phys, out);   // counted by layer, used by place
     return true;
 }
 

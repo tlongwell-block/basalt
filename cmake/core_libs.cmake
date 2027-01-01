@@ -266,7 +266,7 @@ endif()
 # library is the honest shape of the dependency graph: core knows about devices and weights, kernels know
 # about arithmetic, and this one knows the ORDER the arithmetic happens in.
 # ---- tiers: the storage and transfer tier shared by the models (VRAM slots, RAM and file source, peer card) ----
-add_library(tiers STATIC src/core/expert_source.cpp src/core/expert_source_complement.cpp src/core/expert_source_homes.cpp src/core/arena_expert_source.cpp src/core/expert_cache.cpp src/core/peer_experts.cpp src/core/peer_experts_run.cpp src/core/conversation_store.cpp src/core/conversation_store_format.cpp src/core/conversation_store_load.cpp src/core/conversation_store_write.cpp)
+add_library(tiers STATIC src/core/expert_dedup.cpp src/core/expert_source.cpp src/core/expert_source_complement.cpp src/core/expert_source_homes.cpp src/core/arena_expert_source.cpp src/core/expert_cache.cpp src/core/peer_experts.cpp src/core/peer_experts_run.cpp src/core/conversation_store.cpp src/core/conversation_store_format.cpp src/core/conversation_store_load.cpp src/core/conversation_store_write.cpp)
 target_include_directories(tiers PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(tiers PUBLIC core kernels kernels_cpu ${_gpu_runtime_target})
 # the routed-expert tier: slots, per-layer LRU, RAM tier with CPU compute, file reads, second cards
@@ -353,6 +353,13 @@ if(BUILD_TESTING)
   basalt_embed_manifest(expert_profile_save_test)
   basalt_cpu_test(NAME expert_profile_save_test COMMAND expert_profile_save_test)
   set_tests_properties(expert_profile_save_test PROPERTIES TIMEOUT 60)
+  # layers whose experts repeat an earlier layer's: the detector, the profile over canonical layers, the file source
+  add_executable(expert_dedup_test tests/core/expert_dedup_test.cpp)
+  target_include_directories(expert_dedup_test PRIVATE src/models/qwen4exp/serve)
+  target_link_libraries(expert_dedup_test PRIVATE model_qwen4exp_engine)
+  basalt_embed_manifest(expert_dedup_test)
+  basalt_cpu_test(NAME expert_dedup_test COMMAND expert_dedup_test)
+  set_tests_properties(expert_dedup_test PROPERTIES TIMEOUT 60)
 endif()
 endif()
 if(BUILD_TESTING)

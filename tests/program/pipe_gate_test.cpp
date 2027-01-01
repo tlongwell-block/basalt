@@ -121,6 +121,12 @@ int main() {
         const std::vector<int32_t> ok = {0, 1, 2, 3};
         CHECK(experts_home(ok, 2, 100));
     }
+    // 11. experts_home: an alias layer's rows (2 of 3, two experts each) hold nothing and do not count; others do
+    {
+        const std::vector<int32_t> phys = {0, 1, 0};
+        CHECK(experts_home({0, 1, 2, 3, -1, -1}, 0, 6, phys));
+        CHECK(!experts_home({0, 1, 2, -1, -1, -1}, 0, 6, phys));
+    }
     if (g_fail == 0) std::printf("pipe_gate_test: ok\n");
     return g_fail == 0 ? 0 : 1;
 }

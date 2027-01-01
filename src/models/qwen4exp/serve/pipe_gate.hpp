@@ -62,11 +62,13 @@ private:
 };
 
 /// True when no expert of [lo, hi) is out of VRAM: a negative entry of the residency table is an expert with no slot.
-/// The range is clamped to the table.
-inline bool experts_home(const std::vector<int32_t>& res, int64_t lo, int64_t hi) {
+/// The range is clamped to the table.  `phys` (ExpertLayout::phys): the rows of an alias layer hold nothing and are
+/// skipped; its canonical layer comes before it, so a range of whole layers from 0 covers what it uses.
+inline bool experts_home(const std::vector<int32_t>& res, int64_t lo, int64_t hi, const std::vector<int32_t>& phys = {}) {
+    const int64_t row = phys.empty() ? 1 : (int64_t) (res.size() / phys.size());
     const int64_t end = std::min<int64_t>(hi, (int64_t) res.size());
     for (int64_t i = std::max<int64_t>(lo, 0); i < end; ++i)
-        if (res[(size_t) i] < 0) return false;
+        if (res[(size_t) i] < 0 && (phys.empty() || phys[(size_t) (i / row)] == i / row)) return false;
     return true;
 }
 

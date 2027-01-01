@@ -785,14 +785,14 @@ bool Engine::kv_fit_side(const KvSide& sd, basalt::core::SessionState& s, int64_
 // every expert of the side's layers has a slot in the side's cache, and the side's verifier runs the zero-doorbell windows
 bool Engine::side_all_resident(const KvSide& sd) {
     basalt::core::Verifier& v = sd.idx == 0 ? ver : stages[(size_t) (sd.idx - 1)]->ver;
-    return v.zero_doorbell() && sd.cache->segmented() && sd.cache->slots() >= (sd.le - sd.lb) * g.n_expert;
+    return v.zero_doorbell() && sd.cache->segmented() && sd.cache->slots() >= basalt::kernels::cpu::expert_layout().unique_layers(sd.lb, sd.le) * g.n_expert;
 }
 
 // every expert of every side's layers has a slot: the pipeline's gate waits for the sides to hold their experts again
 bool Engine::pipe_experts_home() {
     for (int k = 0; k <= (int) stages.size(); ++k) {
         const KvSide sd = kv_side(k);
-        if (!experts_home(host_res, sd.lb * g.n_expert, sd.le * g.n_expert)) return false;
+        if (!experts_home(host_res, sd.lb * g.n_expert, sd.le * g.n_expert, basalt::kernels::cpu::expert_layout().phys)) return false;
     }
     return true;
 }

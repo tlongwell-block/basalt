@@ -646,8 +646,9 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
         {
             bool all_ok = true;
             for (int64_t l = lb_; l < le_ && all_ok; ++l) {
+                const int64_t xl = basalt::kernels::cpu::expert_layout().phys_layer(l);
                 for (int64_t e = 0; e < g.n_expert; ++e) {
-                    if (hits.h_res[l * g.n_expert + e] < 0) {
+                    if (hits.h_res[xl * g.n_expert + e] < 0) {
                         all_ok = false;
                         break;
                     }

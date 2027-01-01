@@ -109,7 +109,7 @@ bool Prefill::Run::Chunk::start_stream() {
             seq_start[(size_t) l] = seq.size();
             if (skip_last_layer_tail(l)) continue;
             for (int32_t e = 0; e < m.g->n_expert; ++e) {
-                if (m.host_res && m.cache && m.host_res[(size_t) l * m.g->n_expert + e] >= 0) continue;
+                if (m.host_res && m.cache && m.host_res[(size_t) m.res_base(l) + e] >= 0) continue;
                 if (ppc && ppc->peer && ppc->peer->has(l, e)) continue;   // multi-GPU: computed on (or read from) the peer
                 int job = -1;
                 const uint8_t* b = nullptr;
