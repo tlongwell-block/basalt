@@ -76,6 +76,34 @@ With `ngram_embedding.safetensors` in `DIR`, `per_layer_token_embd.weight` has t
 values, `2 + 20K` bytes each (an fp16 scale and 160 steps of K bits), and `per_layer_token_embd.head_bias` (F16, 160 x 16)
 holds the heads' biases. `--ngram-from-base` keeps the base pack's table instead; `meta.exl3.n_gram_table` says which.
 
+## Agnes-3.1-Pro pack
+
+[Agnes-AI/Agnes-3.1-Pro](https://huggingface.co/Agnes-AI/Agnes-3.1-Pro) (revision `dee00f89`) is a BF16 checkpoint of the
+same architecture with 56 layers, longer context through YaRN and no drafter. No base pack is needed: the tokenizer,
+the metadata and the vision tower come from the checkpoint. The routed experts are encoded to NVFP4, the dense projections
+become Q6_K, and `--ple-q bf16` keeps the n-gram table's BF16 rows byte for byte.
+
+```sh
+hf download Agnes-AI/Agnes-3.1-Pro --revision dee00f89ec797912d6edc350e737b75887aa23d1 --local-dir agnes
+python3 tools/convert/convert.py --checkpoint agnes --ple-q bf16 --expert-device cuda \
+    --out Agnes-3.1-Pro-NVFP4.basalt --name "Agnes-3.1-Pro NVFP4"
+```
+
+The YaRN scaling of the config's `rope_parameters` goes into the pack as `qwen4exp.rope.scaling.*`, which the engine reads at load.
+
+`data/profiles/qwen4exp-56x512.prof` is Flash-Next's expert ranking over the 56 layers: each layer has the ranking of the
+Flash-Next layer it came from (24 to 31 are 20 to 23 twice, 32 to 55 are 24 to 47).
+
+Flash-Next's DFlash 2 drafter ([incoai/Qwen3.8-Flash-Next-DFlash2](https://huggingface.co/incoai/Qwen3.8-Flash-Next-DFlash2))
+drafts for it once the drafter reads the layers its own became. In its `config.json`, set `target_layer_ids` to
+`[5, 15, 33, 43, 53]` (from `[5, 15, 25, 35, 45]`), then add it to the pack:
+
+```sh
+python3 tools/convert/convert.py --drafter dflash2 --drafter-hc-mean --into Agnes-3.1-Pro-NVFP4.basalt --undo-dir undo
+```
+
+With the ids unchanged the pack still loads, but most drafts are refused.
+
 ## Scaled FP8 embedding tables
 
 The reader accepts `per_layer_token_embd.weight` stored as F8_E4M3 (type 44) with one byte per value.

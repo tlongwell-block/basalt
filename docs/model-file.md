@@ -70,6 +70,8 @@ Built from DeepSeek's release: [DeepSeek packs](model-file/deepseek.md#deepseek-
 
 NVFP4, QAD and FP4-Local: [Flash-Next packs](model-file/qwen38-flash-next.md).
 
+Agnes-3.1-Pro: [Agnes-3.1-Pro pack](model-file/qwen38-flash-next.md#agnes-31-pro-pack).
+
 EXL3 (converted from an ExLlamaV3 checkpoint): [Flash-Next EXL3 pack](model-file/qwen38-flash-next.md#flash-next-exl3-pack).
 
 ## Replace a Qwen n-gram table

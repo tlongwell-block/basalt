@@ -232,15 +232,15 @@ class CheckpointDense:
         dense = tc.get("model_type") in Q.DENSE_TYPES
         ple_layers = {int(m.group(1)) for name in self.tensors for m in [re.match(r"blk\.(\d+)\.ple_", name)] if m}
         for l in range(n_layers):
-            if kinds[l] != "linear_attention" and kinds[l] not in Q.QSA_NAMES:
+            if kinds[l] not in Q.LINEAR_NAMES and kinds[l] not in Q.QSA_NAMES:
                 raise S.ConvertError(f"config.json: layer {l} is {kinds[l]}")
             for key, rule in LAYER.items():
                 part = key.split(".")[0]
                 routed = key.startswith(("mlp.gate.", "mlp.shared_expert"))   # the routed MLP's tensors; the dense MLP's are the others
                 if part == "mlp" and routed == dense:
                     continue
-                if part == "linear_attn" and kinds[l] != "linear_attention" \
-                        or part == "self_attn" and kinds[l] == "linear_attention" \
+                if part == "linear_attn" and kinds[l] not in Q.LINEAR_NAMES \
+                        or part == "self_attn" and kinds[l] in Q.LINEAR_NAMES \
                         or part == "ple" and l not in ple_layers:
                     continue
                 need.append(f"blk.{l}.{rule[0]}")
