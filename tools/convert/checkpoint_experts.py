@@ -1,6 +1,8 @@
 """A checkpoint's routed experts: NVFP4, MXFP4 and MXFP8 rows, the expert jobs and the expert readers."""
 from __future__ import annotations
 
+import collections
+import math
 import re
 
 import numpy as np
@@ -310,6 +312,14 @@ def expert_stats(path: str, n_layers: int, n_expert: int, hidden: int, ff: int):
     return out
 
 
+def _same_bytes(a, b, step: int = 1 << 20) -> bool:
+    """Whether two tensors (path, offset, dtype, shape, bytes) of one size hold the same bytes."""
+    with open(a[0], "rb") as f, open(b[0], "rb") as g:
+        f.seek(a[1])
+        g.seek(b[1])
+        return all(f.read(n) == g.read(n) for n in (min(step, a[4] - i) for i in range(0, a[4], step)))
+
+
 class CheckpointExperts:
     """The `experts` section from the checkpoint's per-expert NVFP4 tensors (`input_scale` is not used), kept as
     NVFP4_PLANES blocks: codes and scales unchanged, the nibbles moved into 64-value blocks, and the FP32 scale tail
@@ -354,15 +364,35 @@ class CheckpointExperts:
                     ex.append(((w[0], w[1], w[3]), sc, (t[0], t[1])))
                 layer.append(ex)
             self.entries.append(layer)
-        self.layout = [(l, self.gu_type, self.d_type, l * self.blob * self.n_expert, self.blob)
-                       for l in range(self.n_layers)]
-        self.total = self.n_layers * self.n_expert * self.blob
+        home = list(range(self.n_layers)) if stats else self._home_layers()   # statistics round equal layers differently
+        self.stored = sorted(set(home))
+        self.layout = [(l, self.gu_type, self.d_type, self.stored.index(h) * self.blob * self.n_expert, self.blob)
+                       for l, h in enumerate(home)]
+        self.total = len(self.stored) * self.n_expert * self.blob
         self.stats = None if stats is None else expert_stats(stats, self.n_layers, self.n_expert, h, ff)
         if self.stats is not None and not self.quantized:
             raise S.ConvertError("--expert-stats weighs the rounding of BF16 or FP8 experts; these experts are NVFP4 already")
         self.device, self.batch = device, batch
         if device == "cuda" and not self.quantized:
             raise S.ConvertError("--expert-device cuda rounds BF16 or FP8 experts; these experts are NVFP4 already")
+
+    def _home_layers(self) -> list[int]:
+        """Per layer: the first one whose expert tensors are the same bytes (itself when there is none earlier)."""
+        sizes = {"U8": 1, "F8_E4M3": 1, "BF16": 2, "F32": 4, "U32": 4}
+        own = collections.defaultdict(dict)
+        for k, t in self.ck.t.items():
+            if m := re.fullmatch(r"model\.language_model\.layers\.(\d+)\.mlp\.experts\.(.+)", k):
+                # Compare the same extent the shape-based expert reader consumes.
+                if t[2] in sizes and t[4] != math.prod(t[3]) * sizes[t[2]]:
+                    raise S.ConvertError(f"{k}: {t[4]} bytes do not match {t[2]} {t[3]}")
+                own[int(m.group(1))][m.group(2)] = t
+        home = []
+        for l in range(self.n_layers):
+            a = own[l]
+            home.append(next((h for h in sorted(set(home)) if a and own[h].keys() == a.keys()
+                              and all(own[h][k][2:] == a[k][2:] for k in a)
+                              and all(_same_bytes(own[h][k], a[k]) for k in a)), l))
+        return home
 
     def _bf16_source(self, shapes):
         """The experts of a BF16 checkpoint, to be quantized to NVFP4 here: per-expert `{e}.{role}.weight` BF16 matrices,
@@ -457,7 +487,7 @@ class CheckpointExperts:
         return S.nvfp4_layout_text(self.n_expert, self.total, self.layout)
 
     def jobs(self, group: int):
-        for l in range(self.n_layers):
+        for l in self.stored:
             for s in range(0, self.n_expert, group):
                 n = min(group, self.n_expert - s)
                 if self.stats is None:
@@ -482,7 +512,7 @@ class CheckpointExperts:
         the pool reads the matrices."""
         import nvfp4_gptq_cuda as G
         st = self.stats
-        for l in range(self.n_layers):
+        for l in self.stored:
             got = [[None] * 3 for _ in range(self.n_expert)]
             for r in range(3):
                 for s in range(0, self.n_expert, self.batch):

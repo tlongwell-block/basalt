@@ -488,10 +488,12 @@ def nvfp4_row_bytes(n: int) -> int:
 
 
 def nvfp4_layout_text(n_expert: int, total: int, layout) -> bytes:
-    """The v6 `experts.layout`: one `layer gu_type d_type offset blob_bytes` line per layer."""
-    head = ("# experts v6: layer gu_type d_type offset blob_bytes (n_expert %d, total %d); "
-            "an NVFP4 blob ends in FP32 {s_gate, s_up, s_down, 0}\n" % (n_expert, total))
-    return (head + "".join("%d %d %d %d %d\n" % x for x in layout)).encode("utf-8")
+    """The v6 `experts.layout`: one `layer gu_type d_type offset blob_bytes` line per layer.  v9, which ends the lines in
+    the up type, when a layer has an earlier one's offset: it repeats that layer's experts."""
+    v9 = len({x[3] for x in layout}) < len(layout)
+    head = ("# experts v%d: layer gu_type d_type offset blob_bytes%s (n_expert %d, total %d); an NVFP4 blob ends in FP32 "
+            "{s_gate, s_up, s_down, 0}\n" % (9 if v9 else 6, " up_type" if v9 else "", n_expert, total))
+    return (head + "".join("%d %d %d %d %d" % x + (" %d\n" % x[1] if v9 else "\n") for x in layout)).encode("utf-8")
 
 
 # ------------------------------------------------------------------ the drafter
