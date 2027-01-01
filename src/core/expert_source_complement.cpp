@@ -130,10 +130,15 @@ bool FileExpertSource::plan_cache_complement(
         }
     }
     const std::vector<uint64_t>* plan_expert_strides = expert_strides.empty() ? nullptr : &expert_strides;
+    // what the copy leaves out: the other cards' experts, and the layers that repeat an earlier one
+    std::vector<std::pair<int32_t, int32_t>> left_out = additional_gpu_pairs;
+    for (int32_t l = 0; l < (int32_t) n_layers_; ++l)
+        for (int32_t e = 0; basalt::kernels::cpu::expert_layout().is_repeat(l) && e < (int32_t) n_expert_; ++e)
+            left_out.emplace_back(l, e);
     std::vector<uint64_t> offsets;
     uint64_t bytes = 0;
     if (!detail::make_cache_complement_plan(n_layers_, n_expert_, layer_strides, primary_gpu_pairs,
-                                            additional_gpu_pairs, offsets, bytes, err, plan_expert_strides)) return false;
+                                            left_out, offsets, bytes, err, plan_expert_strides)) return false;
     const bool what_fits = budget_bytes == kResidentWhatFits;   // the soft mode's second try
     basalt::platform::HostMemory budget_hm;
     bool have_budget_hm = false;
@@ -408,7 +413,7 @@ bool FileExpertSource::plan_cache_complement(
                 else if (backed_suffix >= 0) ++backed_suffix;
             }
             if (!detail::make_cache_complement_plan(n_layers_, n_expert_, layer_strides, core,
-                                                    additional_gpu_pairs, offsets, bytes, err, plan_expert_strides)) return false;
+                                                    left_out, offsets, bytes, err, plan_expert_strides)) return false;
         }
     }
 

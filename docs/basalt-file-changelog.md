@@ -42,6 +42,10 @@ download or any re-quantizing.
   16 x 16 tile layout as EXL3, with a LUT-free bit-arithmetic codebook (`tools/convert/stq_pack.py`). A pack may use
   either window or mix both per expert (`meta.stq.window` `16`, `18` or `16+18`). An engine from before v8 / PAIR1,
   before the sub-24 types (`213..216`) or before the W18 types (`217..227`) refuses such a pack.
+- **`experts.layout` v9, no version change:** a layer whose experts repeat an earlier layer's byte for byte (Agnes-3.1-Pro's
+  24 to 31 repeat 20 to 23) gives that layer's offset, and the `experts` section stores the bytes once. The lines are
+  v7's, under `# experts v9`. The converter compares the layers of an NVFP4, FP8 or BF16 checkpoint and writes v9 only
+  for a model that repeats some. An engine from before v9 refuses such a pack and asks for an update.
 - **Dense STQ `PAIR1` (`stq` section and `stq.layout`), no version change:** dense models (Muse Glimmer 1.5) store
   per-projection `STQ_PAIR1` blobs in the `stq` section under type ids `192..212` (`rate_n = 24..64`, 1.50 to 4.00 bpw)
   with `meta.stq` / `stq.layout` metadata ([Muse Glimmer 1.5 pack](model-file/museglimmer.md#stq-packs)). An engine from

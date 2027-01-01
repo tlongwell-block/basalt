@@ -96,6 +96,19 @@ bool read_expert_profile(const FileRange& range, int64_t n_layers, int64_t n_exp
     return true;
 }
 
+void rank_distinct_experts(std::vector<std::pair<int32_t, int32_t>>& ranked) {
+    const auto& lay = kernels::cpu::expert_layout();
+    if (lay.home.empty()) return;
+    std::vector<uint8_t> seen((size_t) (lay.n_layers * lay.n_expert), 0);
+    size_t n = 0;
+    for (const auto& [layer, e] : ranked) {
+        uint8_t& s = seen[(size_t) (lay.home_row(layer) + e)];
+        if (s == 0) ranked[n++] = {(int32_t) lay.home_layer(layer), e};
+        s = 1;
+    }
+    ranked.resize(n);
+}
+
 std::vector<std::pair<int32_t, int32_t>> rank_learned_profile(int64_t n_layers, int64_t n_expert,
                                                               const std::vector<uint8_t>& resident,
                                                               const std::vector<double>& heat,

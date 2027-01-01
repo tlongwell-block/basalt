@@ -385,6 +385,7 @@ void read_pack(const model::MemoryAsk& ask, const Options& o, bool split, PlanPa
             !kernels::cpu::expert_layout_load_text(std::string(text.begin(), text.end()), g.n_layers, g.n_expert, err,
                                                    g.n_embd, g.n_ff))
             return refuse(err);
+        if (ask.cards.size() > 1) kernels::cpu::expert_layout_split_repeats();   // as the start does (engine_run)
     }
     if (split) {
         const auto& lay = kernels::cpu::expert_layout();
@@ -419,6 +420,7 @@ void read_pack(const model::MemoryAsk& ask, const Options& o, bool split, PlanPa
             size_t at = 0, fill = 0;
             engine_local::peer_hot_share_order(pairs, o.gpus.given[1], at, fill);
         }
+        core::rank_distinct_experts(pairs);
         const auto& layout = kernels::cpu::expert_layout();
         k.profile_blobs.reserve(pairs.size());
         for (const auto& pair : pairs) k.profile_blobs.push_back((int64_t) layout.blob_size(pair.first, pair.second));
@@ -588,8 +590,8 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
     const auto& lay = kernels::cpu::expert_layout();
     const uint64_t slot = (lay.max_blob + 255) / 256 * 256;   // a profiled cache's stride (cache_size)
     uint64_t experts_bytes = 0;
-    for (int64_t l = 0; l < g.n_layers; ++l) experts_bytes += lay.layer_total_bytes(l);
-    const int64_t n_experts = g.n_layers * g.n_expert;
+    for (int64_t l = 0; l < g.n_layers; ++l) experts_bytes += lay.is_repeat(l) ? 0 : lay.layer_total_bytes(l);
+    const int64_t n_experts = lay.unique_experts(0, g.n_layers);
     const int64_t ranked = k.profile_blobs.empty() ? n_experts : (int64_t) k.profile_blobs.size();
     const int64_t cap = o.expert_cache > 0 ? std::min<int64_t>(o.expert_cache, ranked) : n_experts;
     const int64_t want = ask.context > 0 ? ask.context : o.max_context;

@@ -24,7 +24,7 @@ const uint8_t* Prefill::Run::Chunk::Experts::Group::other_card(int32_t e) {
     // --peer-exclusive: an expert only the peer holds has no host copy.  It is copied from the peer's
     // memory into a staging slot; so is one set_ring_remote's card holds without a pinned host copy.
     // The blob on the other card, or null.
-    if (m.host_res && m.cache && m.host_res[(size_t) l * m.g->n_expert + e] >= 0) return nullptr;
+    if (m.host_res && m.cache && m.host_res[(size_t) m.res_base(l) + e] >= 0) return nullptr;
     if (m.ring_peer && m.ring_peer->exclusive() && m.ring_peer->has(l, e))
         return m.ring_peer->slot_ptr(l, e);
     return remote_blob(l, e);
@@ -39,7 +39,7 @@ bool Prefill::Run::Chunk::Experts::Group::start_staging() {
         std::vector<Stager::Job> js;
         for (size_t j = 0; j < order.size(); ++j) {
             const int32_t e = order[j];
-            if (m.host_res && m.cache && m.host_res[(size_t) l * m.g->n_expert + e] >= 0) continue;
+            if (m.host_res && m.cache && m.host_res[(size_t) m.res_base(l) + e] >= 0) continue;
             if (other_card(e) != nullptr) continue;
             if (m.src->pinned(l, e)) continue;
             job_of[j] = (int) js.size();
@@ -55,7 +55,7 @@ bool Prefill::Run::Chunk::Experts::Group::start_staging() {
 
 bool Prefill::Run::Chunk::Experts::Group::stage_one(size_t j) {
     const int32_t e = order[j];
-    const bool resident = m.host_res && m.cache && m.host_res[(size_t) l * m.g->n_expert + e] >= 0;
+    const bool resident = m.host_res && m.cache && m.host_res[(size_t) m.res_base(l) + e] >= 0;
     if (resident) return true;
     if (ahead_n > 0 && m.ahead_layer[l & 1] == l && m.ahead_slot[l & 1][(size_t) e] >= 0) {
         stage_of[j] = m.ahead_slot[l & 1][(size_t) e];   // copied ahead of the routing
@@ -92,7 +92,7 @@ bool Prefill::Run::Chunk::Experts::Group::walk() {
             const int32_t e = order[j];
             if (stage_of[j] < 0) {
                 ++owner.stats_.experts_resident;
-                const int32_t rs = m.host_res ? m.host_res[(size_t) l * m.g->n_expert + e] : -1;
+                const int32_t rs = m.host_res ? m.host_res[(size_t) m.res_base(l) + e] : -1;
                 // no slot and no peer: null, which compute() refuses (not a call through a null ring_peer)
                 const uint8_t* bd = rs >= 0 && m.cache ? m.cache->device_slot(rs)
                                     : m.ring_peer      ? m.ring_peer->slot_ptr(l, e) : nullptr;
@@ -130,8 +130,8 @@ bool Prefill::Run::Chunk::Experts::Group::walk() {
                 consumed = ++k;
                 if (!group_gather || gg_nslots == 0) give_back(consumed);   // its group was gathered
             } else {
-                const bool r0 = m.host_res && m.cache && m.host_res[(size_t) l * m.g->n_expert + e] >= 0;
-                const uint8_t* bp = r0 ? m.cache->device_slot(m.host_res[(size_t) l * m.g->n_expert + e])
+                const bool r0 = m.host_res && m.cache && m.host_res[(size_t) m.res_base(l) + e] >= 0;
+                const uint8_t* bp = r0 ? m.cache->device_slot(m.host_res[(size_t) m.res_base(l) + e])
                                        : nullptr;
                 if (bp == nullptr) { err = "prefill: an expert is neither resident, streamed nor on the peer"; return false; }
                 ++owner.stats_.experts_resident;

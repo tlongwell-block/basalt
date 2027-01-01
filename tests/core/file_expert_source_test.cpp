@@ -692,6 +692,66 @@ void test_v8_spare_best_fit() {
 
 #include "file_expert_source_shared_test.inc"
 
+// v9: layer 2 repeats layer 0, in the file, the RAM copy and the profile, and through a swap.
+void test_repeated_layer() {
+    using namespace basalt::core;
+    using namespace basalt::kernels::cpu;
+    constexpr int64_t layers = 3, experts = 3;
+    TempDirectory dir;
+    NativeFmt fmt;
+    std::string err;
+    require(native_fmt(GGML_TYPE_IQ3_XXS, GGML_TYPE_IQ4_NL, 2560, 640, fmt, err), err);
+    const uint64_t blob = (uint64_t) fmt.bytes, layer = blob * experts;
+    std::ostringstream text;
+    text << "# experts v9\n";
+    for (const auto& [l, offset] : {std::pair<int, uint64_t>{0, 0}, {1, layer}, {2, 0}})
+        text << l << ' ' << GGML_TYPE_IQ3_XXS << ' ' << GGML_TYPE_IQ4_NL << ' ' << offset << ' ' << blob << ' '
+             << GGML_TYPE_IQ3_XXS << '\n';
+    require(expert_layout_load_text(text.str(), layers, experts, err, 2560, 640), err);
+    create_experts(dir.path, 2 * layer, {{0, 'a'}, {blob, 'b'}, {2 * blob, 'c'}, {layer, 'd'}});
+
+    // the first place of each distinct expert: a saved profile, which ranks the repeats' own rows last, keeps its order
+    std::vector<std::pair<int32_t, int32_t>> ranked = {{1, 0}, {2, 1}, {0, 0}, {0, 1}, {2, 2}, {2, 0}, {0, 2}};
+    rank_distinct_experts(ranked);
+    require(ranked == std::vector<std::pair<int32_t, int32_t>>({{1, 0}, {0, 1}, {0, 0}, {0, 2}}), "wrong distinct ranking");
+
+    FileExpertSource src;
+    require(src.open(FileRange((dir.path / "experts.bin").string()), layers, experts, err), err);
+    require(src.expert_bytes() == 2 * layer, "a repeated layer's bytes were counted");
+    require(src.blob(2, 1) == src.blob(0, 1) && src.blob(2, 1)[0] == 'b' && src.blob(1, 0)[0] == 'd',
+            "a repeated layer is not read from its home layer");
+    std::vector<uint8_t> copy((size_t) blob);
+    int fd = -1;
+    uint64_t at = 0;
+    require(src.copy_blob(2, 2, copy.data()) && copy[0] == 'c', "a repeated layer's copy has other bytes");
+    require(src.file_extent(2, 2, fd, at) && at == 2 * blob, "a repeated layer's file extent is not its home layer's");
+
+    int devices = 0;
+    if (cudaGetDeviceCount(&devices) != cudaSuccess || devices <= 0) {
+        (void) cudaGetLastError();
+        return;
+    }
+    ExpertCache cache;
+    require(cache.open(1, layers, experts, (int64_t) blob, err), err);
+    require(cache.admit(0, 0) == 0 && cache.fill_slot(0, src.blob(0, 0), nullptr, err, (int64_t) blob), err);
+    src.set_spares(1);
+    require(src.pin_cache_complement(cache, err, /*pin=*/false, {}, -1, 0), err);
+    for (int64_t e = 0; e < experts; ++e)
+        require(src.has_resident(0, e) == (e != 0) && src.has_resident(1, e) && !src.has_resident(2, e),
+                "the RAM copy holds a repeated layer's experts");
+    require(src.resident_blob(2, 1) == src.resident_blob(0, 1) && src.resident_blob(2, 1)[0] == 'b',
+            "a repeated layer does not read its home layer's RAM copy");
+    // a swap of the home layer's experts: both layers follow the evicted one to its new place
+    uint8_t* place = src.spare_take(0, at, 0);
+    require(place != nullptr, "no free place for the evicted expert");
+    place[0] = 'A';
+    require(src.spare_land(0, 0, at) && src.spare_release(0, 1), "the swap was refused");
+    require(src.blob(2, 0) == place && src.blob(0, 0) == place && src.resident_blob(2, 1) == nullptr,
+            "a repeated layer did not follow its home layer's swap");
+    src.close();
+    cache.close();
+}
+
 }  // namespace
 
 int main() {
@@ -713,6 +773,7 @@ int main() {
         test_arena_v8_mixed_layout();
         test_v8_spare_best_fit();
         test_shared_complement_pool();
+        test_repeated_layer();
         std::cout << "file_expert_source_test: PASS\n";
         return 0;
     } catch (const std::exception& error) {

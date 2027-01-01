@@ -17,9 +17,13 @@ void Session::between_requests() {
 // done - its expert is resident once the copy lands.  `why`: for the log.
 void Engine::save_profile(const char* why) {
     if (heat.empty()) return;
-    const std::vector<uint8_t> resident =
+    std::vector<uint8_t> resident =
         profile_residency(g.n_expert, host_res, pending, xq_stage, xq, xq_copy_ok,
                           loan_return_.state.entries, loan_return_.state.published);
+    // rank a repeated layer with its home: an engine that holds the layers apart may read the file
+    const auto& lay = basalt::kernels::cpu::expert_layout();
+    lay.fill_repeats(resident);
+    lay.fill_repeats(heat);
     std::string e;
     const auto ranked = basalt::core::rank_learned_profile(g.n_layers, g.n_expert, resident, heat,
                                                            profile_loaded);
