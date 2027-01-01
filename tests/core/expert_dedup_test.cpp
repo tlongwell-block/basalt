@@ -178,6 +178,7 @@ void test_profile() {
     std::string err;
     std::vector<Pair> back;
     int64_t slots = 0;
+    std::ofstream(dir.file("model")) << "model";  // the writer refuses to save beside a model that is not there
     require(write_expert_profile(dir.file("p.prof"), dir.file("model"), 4, 2, learned, err), err);
     require(read_expert_profile(FileRange(dir.file("p.prof")), 4, 2, back, slots, err), err);
     require(back.size() == 8, "the saved profile lost an alias layer's pairs");
