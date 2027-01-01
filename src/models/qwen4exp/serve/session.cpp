@@ -762,8 +762,9 @@ int64_t Session::prompt_checkpoint_rows() const {
 // Gate mid-prompt shared-prefix cuts to full expert residency so short tails do not switch routed experts to CPU/MMQ.
 bool Session::shares_prompt_prefixes() const {
     if (e_.g.n_expert <= 0 || e_.tp.active) return true;
-    const int64_t experts = e_.g.n_layers * e_.g.n_expert;
-    return !e_.split_ready && ((int64_t) e_.host_res.size() == experts ? experts_home(e_.host_res, 0, experts)
+    const auto& lay = basalt::kernels::cpu::expert_layout();
+    const int64_t rows = e_.g.n_layers * e_.g.n_expert, experts = lay.unique_layers(0, e_.g.n_layers) * e_.g.n_expert;
+    return !e_.split_ready && ((int64_t) e_.host_res.size() == rows ? experts_home(e_.host_res, 0, rows, lay.phys)
         : (e_.stages.empty() && e_.xcache.slots() >= experts && e_.xcache.resident() >= experts));
 }
 

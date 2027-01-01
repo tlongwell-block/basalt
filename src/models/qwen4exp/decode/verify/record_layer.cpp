@@ -483,7 +483,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
             if ((sh_pair && route_planned && v_.route_done_ != nullptr &&
                  native_router_pair_plan_supported((int) N, (int) NE, (int) K, n)) || dm_pair) {
                 if (dm_pair) {
-                    pa.res = v_.dm_->res0 + l * g.n_expert; pa.n_expert = (int) g.n_expert;
+                    pa.res = v_.dm_->res0 + xl * g.n_expert; pa.n_expert = (int) g.n_expert;
                     pa.cache_base = v_.hits_.cache_base; pa.slot_off = v_.dm_->slot_off;
                     pa.blob = (long long) v_.hits_.blob;
                     pa.dm_plan = v_.dm_->plan;

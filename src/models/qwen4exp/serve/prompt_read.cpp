@@ -313,7 +313,7 @@ PromptHead Engine::prompt_head(bool beside) const {
     if (beside || !stages.empty() || !o.prefill_auto_fit) return PromptHead::None;
     const bool overlap_ple = !o.reproducible && shape_index() == kA3bShape &&
         ss.ple.ready() && ss.ple.table && ss.ple.table->mode() == basalt::kernels::PleIo::Direct &&
-        xcache.slots() < g.n_layers * g.n_expert && src.complement_ready() && !pf_parts.empty() &&
+        xcache.slots() < basalt::kernels::cpu::expert_layout().unique_layers(0, g.n_layers) * g.n_expert && src.complement_ready() && !pf_parts.empty() &&
         can_overlap_ple(o.gpus.mode, src.resident_bytes(), src.pinned_bytes(), src.resident_backed_top(),
                         xcache.full_slots() - pf_parts.front().first) && sp.uses_fused_fp4(kHeadChunk / 2);
     return overlap_ple ? PromptHead::OverlapPle : PromptHead::LongOnly;
@@ -779,7 +779,7 @@ bool PromptRead::read(int64_t a0, int64_t b0, const std::function<void(int64_t)>
         bool lent = false;
         for (const PfPart& p : rt_.pf_parts) lent = lent || !p.lent.empty();
         // backing the slot's cells just before may have shrunk the cache: with an expert out, the windows wait for the layers
-        const bool home = experts_home(rt_.host_res, 0, rt_.g.n_layers * rt_.g.n_expert);
+        const bool home = experts_home(rt_.host_res, 0, rt_.g.n_layers * rt_.g.n_expert, basalt::kernels::cpu::expert_layout().phys);
         if (rt_.mail_.on() && ok && split.chunk <= 0 && !lent && home) rt_.beside_busy_.store(true, std::memory_order_release);
     });
     bool ran = true;

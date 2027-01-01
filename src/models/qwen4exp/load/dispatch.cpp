@@ -127,7 +127,7 @@ int dispatch(Context& context) {
                              "%.1f GiB%s (%.0f%%), file (SSD) %.1f GiB (%.0f%%); %.1f GiB in all, experts: %lld of %lld in RAM",
                      (double) b_vram / kGiB, pct(b_vram), (double) b_peer / kGiB, pct(b_peer), (double) b_ram / kGiB, top,
                      pct(b_ram + b_top), (double) b_file / kGiB, pct(b_file), total / kGiB,
-                     (long long) n_ram, (long long) (g.n_layers * g.n_expert));
+                     (long long) n_ram, (long long) n_experts);
         std::string levers = ", or a smaller quant";
         if (!o.resident_cpu_experts) levers += ", --resident-experts";
         if (o.peer_device < 1) levers += ", gpu 0,1 with gpu-mode peer";

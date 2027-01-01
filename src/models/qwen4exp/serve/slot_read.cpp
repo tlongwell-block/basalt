@@ -457,7 +457,7 @@ bool Engine::read_beside_ok(std::string& why, int b, int64_t from) {
                                                  [&](const VisImg& im) { return im.start < from; })))
         why = "the slot's pictures";
     else if (!side_all_resident(kv_side(0))) why = "experts not all on the card";
-    else if (!experts_home(host_res, 0, g.n_layers * g.n_expert)) why = "an expert is off its slot";
+    else if (!experts_home(host_res, 0, g.n_layers * g.n_expert, basalt::kernels::cpu::expert_layout().phys)) why = "an expert is off its slot";
     else if (!pending.empty() || !xq.empty() || ba_job || loan_return_.state.active() || loan_return_.residency_pending)
         why = "experts moving";
     else if (read_room_wanted(Session::kBetweenRows) > 0) why = "no room for its buffers";
