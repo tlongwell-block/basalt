@@ -141,7 +141,7 @@ int Session::solo_series_rows(const SeriesHistory& h) const {
         // placement leaves fewer ranking rounds for the next request. A single card instead
         // learns each request's own working set over its consecutive solo windows.
         const int64_t rounds = peer ? prior_rounds_ : h.solo_windows / e_.o.adapt_every;
-        const int64_t off_gpu = e_.g.n_layers * e_.g.n_expert - e_.gpu_slots();
+        const int64_t off_gpu = basalt::kernels::cpu::expert_layout().unique_experts(0, e_.g.n_layers) - e_.gpu_slots();
         if (!series::cache_ready(rounds, off_gpu, e_.o.adapt_swaps)) return 0;
     }
     return e_.ver.series_rows();
@@ -755,15 +755,16 @@ int Session::prefill_alone_min_rows() const {
 // --prompt-cache-every, where the cache holds every expert: a shorter part costs little there. Else each chunk streams the experts
 // it routes, and a read across cards overlaps its chunks: both stay one part.
 int64_t Session::prompt_checkpoint_rows() const {
-    if (!e_.stages.empty() || e_.split_ready || e_.xcache.slots() < e_.g.n_layers * e_.g.n_expert) return 0;
+    if (!e_.stages.empty() || e_.split_ready || e_.xcache.slots() < basalt::kernels::cpu::expert_layout().unique_experts(0, e_.g.n_layers)) return 0;
     return std::max<int64_t>(e_.o.prompt_cache_every, 0);
 }
 
 // Gate mid-prompt shared-prefix cuts to full expert residency so short tails do not switch routed experts to CPU/MMQ.
 bool Session::shares_prompt_prefixes() const {
     if (e_.g.n_expert <= 0 || e_.tp.active) return true;
-    const int64_t experts = e_.g.n_layers * e_.g.n_expert;
-    return !e_.split_ready && ((int64_t) e_.host_res.size() == experts ? experts_home(e_.host_res, 0, experts)
+    const auto& lay = basalt::kernels::cpu::expert_layout();
+    const int64_t rows = e_.g.n_layers * e_.g.n_expert, experts = lay.unique_experts(0, e_.g.n_layers);
+    return !e_.split_ready && ((int64_t) e_.host_res.size() == rows ? experts_home(e_.host_res, 0, rows)
         : (e_.stages.empty() && e_.xcache.slots() >= experts && e_.xcache.resident() >= experts));
 }
 

@@ -488,10 +488,12 @@ def nvfp4_row_bytes(n: int) -> int:
 
 
 def nvfp4_layout_text(n_expert: int, total: int, layout) -> bytes:
-    """The v6 `experts.layout`: one `layer gu_type d_type offset blob_bytes` line per layer."""
-    head = ("# experts v6: layer gu_type d_type offset blob_bytes (n_expert %d, total %d); "
-            "an NVFP4 blob ends in FP32 {s_gate, s_up, s_down, 0}\n" % (n_expert, total))
-    return (head + "".join("%d %d %d %d %d\n" % x for x in layout)).encode("utf-8")
+    """The v6 `experts.layout`: one `layer gu_type d_type offset blob_bytes` line per layer.  v9, which ends the lines in
+    the up type, when a layer has an earlier one's offset: it repeats that layer's experts."""
+    v9 = len({x[3] for x in layout}) < len(layout)
+    head = ("# experts v%d: layer gu_type d_type offset blob_bytes%s (n_expert %d, total %d); an NVFP4 blob ends in FP32 "
+            "{s_gate, s_up, s_down, 0}\n" % (9 if v9 else 6, " up_type" if v9 else "", n_expert, total))
+    return (head + "".join("%d %d %d %d %d" % x + (" %d\n" % x[1] if v9 else "\n") for x in layout)).encode("utf-8")
 
 
 # ------------------------------------------------------------------ the drafter
@@ -645,8 +647,9 @@ def draft_vocab_bytes(path, n_vocab: int | None = None) -> bytes:
 PLE_DIM = 160
 
 
-PLE_ROW_BLOCK_BYTES = {"iq4_nl": 18, "q8_0": 34}    # a row of `dim` values is dim / 32 of these (90 and 170 at 160)
-PLE_TYPES = {"iq4_nl": ("IQ4_NL", 20), "q8_0": ("Q8_0", 8)}
+# a row of `dim` values is dim / 32 of these (90, 170 and 320 bytes at 160)
+PLE_ROW_BLOCK_BYTES = {"iq4_nl": 18, "q8_0": 34, "bf16": 64}
+PLE_TYPES = {"iq4_nl": ("IQ4_NL", 20), "q8_0": ("Q8_0", 8), "bf16": ("BF16", 30)}
 # how each PLE row format is reached from a checkpoint's FP8 codes, as the pack's conversion record states it
 PLE_FP8_METHOD = {"q8_0": "blocks of 32 (ggml reference rounding)",
                   "iq4_nl": "blocks of 32 (signed scale, best of 16 by weighted least squares, ggml quantize_iq4_nl)"}
@@ -720,8 +723,8 @@ class PleFp8:
     shards over several of them; they are gathered by their index."""
 
     def __init__(self, paths, chunk_rows: int = 65536, quant: str = "q8_0", *, dim: int):
-        if quant not in PLE_ROW_BLOCK_BYTES:
-            raise ConvertError(f"{quant}: the PLE is iq4_nl or q8_0")
+        if quant not in PLE_FP8_METHOD:
+            raise ConvertError(f"{quant}: an FP8 table becomes iq4_nl or q8_0 rows")
         if dim % 32:
             raise ConvertError(f"PLE rows of {dim} values are not whole blocks of 32")
         self.dim = dim

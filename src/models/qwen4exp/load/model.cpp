@@ -141,6 +141,7 @@ int model(Context& context) {
     // in `profile` below).  Empty without --expert-profile-save.
     std::vector<std::pair<int32_t, int32_t>> profile_loaded;
     if (!o.expert_profile_save.empty()) profile_loaded = profile;
+    basalt::core::rank_distinct_experts(profile);   // the tiers place a repeated expert once
 
     if (context.tp != nullptr && context.tp->active) context.tp->g_full = g;
     context.g = &g;

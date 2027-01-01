@@ -97,29 +97,40 @@ int main() {
     // 6. experts_home: an empty range is true
     {
         const std::vector<int32_t> res = {-1, -1, -1};
-        CHECK(experts_home(res, 1, 1));
+        CHECK(experts_home(res, 1, 1, {}));
     }
     // 7. experts_home: every entry 0 or more is true
     {
         const std::vector<int32_t> res = {0, 3, 7, 2};
-        CHECK(experts_home(res, 0, 4));
+        CHECK(experts_home(res, 0, 4, {}));
     }
     // 8. experts_home: one -1 inside the range is false
     {
         const std::vector<int32_t> res = {0, -1, 7, 2};
-        CHECK(!experts_home(res, 0, 4));
+        CHECK(!experts_home(res, 0, 4, {}));
     }
     // 9. experts_home: a -1 outside [lo, hi) is true
     {
         const std::vector<int32_t> res = {-1, 0, 7, 2};
-        CHECK(experts_home(res, 1, 4));
+        CHECK(experts_home(res, 1, 4, {}));
     }
     // 10. experts_home: hi past the table is clamped to the table's size
     {
         const std::vector<int32_t> res = {0, 1, 2, -1};
-        CHECK(!experts_home(res, 2, 100));
+        CHECK(!experts_home(res, 2, 100, {}));
         const std::vector<int32_t> ok = {0, 1, 2, 3};
-        CHECK(experts_home(ok, 2, 100));
+        CHECK(experts_home(ok, 2, 100, {}));
+    }
+    // 11. experts_home: a repeated layer's own row is empty, its home layer's row counts
+    {
+        basalt::kernels::cpu::ExpertLayout lay;
+        lay.n_layers = 3;
+        lay.n_expert = 2;
+        lay.home = {0, 1, 0};
+        std::vector<int32_t> res{0, 1, 2, 3, -1, -1};
+        CHECK(experts_home(res, 0, 6, lay));
+        res[1] = -1;
+        CHECK(!experts_home(res, 0, 6, lay));
     }
     if (g_fail == 0) std::printf("pipe_gate_test: ok\n");
     return g_fail == 0 ? 0 : 1;

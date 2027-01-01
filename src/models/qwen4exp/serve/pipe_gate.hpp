@@ -3,6 +3,7 @@
 // its thread. land() lets the serving thread wait until no stage 1 is open before the caches or the slots move.
 #pragma once
 
+#include "basalt/kernels/cpu/expert_layout.hpp"
 #include "basalt/platform/clock.hpp"
 
 #include <algorithm>
@@ -62,11 +63,13 @@ private:
 };
 
 /// True when no expert of [lo, hi) is out of VRAM: a negative entry of the residency table is an expert with no slot.
-/// The range is clamped to the table.
-inline bool experts_home(const std::vector<int32_t>& res, int64_t lo, int64_t hi) {
+/// The range is clamped to the table.  The rows of a repeated layer (ExpertLayout::home) are empty and pass: its home
+/// layer's are in the same range.
+inline bool experts_home(const std::vector<int32_t>& res, int64_t lo, int64_t hi,
+                         const kernels::cpu::ExpertLayout& lay = kernels::cpu::expert_layout()) {
     const int64_t end = std::min<int64_t>(hi, (int64_t) res.size());
     for (int64_t i = std::max<int64_t>(lo, 0); i < end; ++i)
-        if (res[(size_t) i] < 0) return false;
+        if (res[(size_t) i] < 0 && (lay.home.empty() || !lay.is_repeat(i / lay.n_expert))) return false;
     return true;
 }
 

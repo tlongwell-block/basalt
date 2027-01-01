@@ -516,6 +516,12 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
                 split_want = false;
             }
         }
+        if (multi_gpu || split_mode || tensor_mode || o.peer_device >= 1 || o.gpus.diag_same) {
+            basalt::kernels::cpu::expert_layout_split_repeats();   // the other cards place experts by layer
+        } else if (const int64_t n = lay.unique_experts(0, g0.n_layers); n < g0.n_layers * g0.n_expert) {
+            basalt::log::info("basalt generate", "%lld of %lld layers repeat an earlier layer's experts, held once",
+                              (long long) (g0.n_layers - n / g0.n_expert), (long long) g0.n_layers);
+        }
         // one line per run of layers with the same formats: the kernels each decode and prefill path uses
         for (int64_t l = 0; lay.native && l < (int64_t) lay.fmt.size();) {
             const auto& f = lay.fmt[(size_t) l];

@@ -6,7 +6,9 @@ import json
 import struct
 import sys
 import tempfile
+import types
 import unittest
+from multiprocessing.pool import ThreadPool
 from pathlib import Path
 
 import numpy as np
@@ -14,6 +16,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import checkpoint as C  # noqa: E402
+from checkpoint_experts import _same_bytes  # noqa: E402
 import model_sections as S  # noqa: E402
 
 try:
@@ -442,6 +445,69 @@ class UnexpectedTensorTest(unittest.TestCase):
         ck = C.Checkpoint(self.build(other=hc))
         for k in hc:
             self.assertIn(k, ck.order)
+
+
+class RepeatedLayersTest(unittest.TestCase):
+    """Layers whose experts are an earlier layer's bytes are stored once."""
+    CFG = {"text_config": {"num_hidden_layers": 4, "num_experts": 2, "hidden_size": 128, "moe_intermediate_size": 64}}
+
+    def convert(self, fills):
+        tens = {}
+        for l, fill in enumerate(fills):
+            for e in range(2):
+                for k, (ty, shape, raw) in expert_tensors(l, e).items():
+                    tens[k] = (ty, shape, bytes([fill + e]) * len(raw) if ty == "U8" else raw)
+        with tempfile.TemporaryDirectory() as tmp:
+            small_checkpoint(Path(tmp), tens, self.CFG)
+            ex = C.CheckpointExperts(C.Checkpoint(Path(tmp)))
+            lines = ex.layout_text().decode().splitlines()
+            with ThreadPool(1) as pool:
+                return ex, lines, b"".join(ex.chunks(pool))
+
+    def test_repeats_take_the_first_layers_offset(self):
+        ex, lines, data = self.convert([1, 3, 1, 3])
+        size = 2 * ex.blob
+        self.assertTrue(lines[0].startswith("# experts v9: ") and f"total {2 * size}" in lines[0])
+        self.assertEqual(lines[1:], [f"{l} 40 40 {at} {ex.blob} 40" for l, at in enumerate((0, size, 0, size))])
+        self.assertEqual(data, self.convert([1, 3, 5, 7])[2][:2 * size])
+
+    def test_without_repeats_the_layout_stays_v6(self):
+        ex, lines, data = self.convert([1, 3, 5, 7])
+        self.assertTrue(lines[0].startswith("# experts v6: "))
+        self.assertEqual(lines[1:], [f"{l} 40 40 {2 * l * ex.blob} {ex.blob}" for l in range(4)])
+        self.assertEqual(len(data), 8 * ex.blob)
+
+    def test_short_tensor_cannot_prove_a_repeat(self):
+        tens = {}
+        for l in range(4):
+            for e in range(2):
+                tens.update(expert_tensors(l, e))
+            k = f"model.language_model.layers.{l}.mlp.experts.0.gate_proj.weight"
+            ty, shape, raw = tens[k]
+            tens[k] = (ty, shape, raw[:-1])
+        with tempfile.TemporaryDirectory() as tmp:
+            small_checkpoint(Path(tmp), tens, self.CFG)
+            with self.assertRaisesRegex(S.ConvertError, "4095 bytes"):
+                C.CheckpointExperts(C.Checkpoint(Path(tmp)))
+
+    def test_layers_without_expert_tensors_are_no_repeats(self):
+        ex = C.CheckpointExperts.__new__(C.CheckpointExperts)
+        ex.n_layers, ex.ck = 3, types.SimpleNamespace(t={})
+        self.assertEqual(ex._home_layers(), [0, 1, 2])
+
+    def test_one_other_byte_is_no_repeat(self):
+        a, b = expert_tensors(0, 0), expert_tensors(0, 0)
+        k = "model.language_model.layers.0.mlp.experts.0.up_proj.weight"
+        b[k] = (*b[k][:2], b[k][2][:-1] + b"\1")
+        with tempfile.TemporaryDirectory() as tmp:
+            t = []
+            for name, tens in (("a", a), ("b", b)):
+                write_safetensors(p := Path(tmp) / name, tens)
+                head, base = S.read_safetensors_header(p)
+                lo, hi = head[k]["data_offsets"]
+                t.append((p, base + lo, "U8", [64, 64], hi - lo))
+            self.assertTrue(_same_bytes(t[0], t[0], 1000))
+            self.assertFalse(_same_bytes(*t, 1000))
 
 
 class CompleteSetTest(unittest.TestCase):

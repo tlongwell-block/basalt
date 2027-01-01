@@ -391,7 +391,7 @@ bool Engine::vis_attach(int64_t tokens, std::string& e) {
         in_ram.resize(host_res.size());
         for (size_t i = 0; i < host_res.size(); ++i) {
             const int64_t l = (int64_t) i / g.n_expert;
-            in_ram[i] = src.resident_blob(l, (int64_t) i % g.n_expert) != nullptr;
+            in_ram[i] = !basalt::kernels::cpu::expert_layout().is_repeat(l) && src.resident_blob(l, (int64_t) i % g.n_expert) != nullptr;
         }
     }
     const size_t row0 = (size_t) std::max<int64_t>(0, p.lb) * (size_t) g.n_expert;

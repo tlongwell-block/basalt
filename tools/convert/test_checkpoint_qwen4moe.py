@@ -16,6 +16,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import checkpoint as C  # noqa: E402
 import model_sections as S  # noqa: E402
+import qwen4moe_spec as Q  # noqa: E402
 from model_file import ModelFile  # noqa: E402
 from test_checkpoint import bf16, needs_regex, write_safetensors  # noqa: E402
 from qwen4moe_fixture import PREFIX, build, tokenizer_files  # noqa: E402
@@ -150,6 +151,97 @@ class Qwen4MoeCheckpointTest(unittest.TestCase):
         L = PREFIX + "layers.0.ple.ple_embedding.ngram_embedding."
         want = b"".join(S.iq4_nl(self.v[L + f"shard_{i}.weight"].reshape(-1)) for i in range(s.ple_parts))
         self.assertEqual(got, want)
+
+
+    def test_ple_table_from_bf16_shards_as_they_are(self):
+        s = self.spec
+        ple = C.ple_table(self.ck, s.ple_head_dim, quant="bf16")
+        self.assertEqual((ple.type_name, ple.type_id, ple.nbytes), ("BF16", 30, s.ple_rows(0) * s.ple_head_dim * 2))
+        with multiprocessing.Pool(2) as pool:
+            got = b"".join(ple.chunks(pool))
+        L = PREFIX + "layers.0.ple.ple_embedding.ngram_embedding."
+        self.assertEqual(got, b"".join(self.ck.raw(L + f"shard_{i}.weight").tobytes() for i in range(s.ple_parts)))
+
+    def test_an_f32_ple_table_rounds_to_bf16_once(self):
+        L = PREFIX + "layers.0.ple.ple_embedding.ngram_embedding."
+        # ties go to the even code, other values to the nearer one
+        codes = np.array([0x3F800000, 0x3F808000, 0x3F818000, 0x3F808001, 0xBF807FFF, 0], "<u4")
+        want = np.array([0x3F80, 0x3F80, 0x3F82, 0x3F81, 0xBF80, 0], "<u2")
+        with tempfile.TemporaryDirectory() as tmp:
+            s, _ = build(Path(tmp))
+            shape = s.tensors()[L + "shard_0.weight"]
+            n = int(np.prod(shape))
+            build(Path(tmp), extra={L + "shard_0.weight": ("F32", shape, np.resize(codes, n).tobytes())})
+            ple = C.ple_table(C.Checkpoint(tmp), s.ple_head_dim, quant="bf16")
+            with multiprocessing.Pool(2) as pool:
+                got = b"".join(ple.chunks(pool))
+        self.assertEqual(got[:2 * n], np.resize(want, n).tobytes())
+
+    def test_a_quantized_ple_table_has_no_bf16_rows(self):
+        for name, dtype in (("weight_scale", "BF16"), ("weight_scale_2", "F32")):
+            with tempfile.TemporaryDirectory() as tmp:
+                L = PREFIX + "layers.0.ple.ple_embedding.ngram_embedding."
+                build(Path(tmp), extra={L + name: (dtype, (1,), b"\0" * (2 if dtype == "BF16" else 4))})
+                with self.assertRaisesRegex(S.ConvertError, "is NVFP4|an FP8 table becomes"):
+                    C.ple_table(C.Checkpoint(tmp), self.spec.ple_head_dim, quant="bf16")
+
+    def reconfigured(self, change):
+        """This checkpoint with `change` applied to its config."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        d = Path(tmp.name)
+        build(d)
+        tokenizer_files(d, 512)
+        cfg = json.loads((d / "config.json").read_text())
+        change(cfg)
+        (d / "config.json").write_text(json.dumps(cfg))
+        return C.Checkpoint(d)
+
+    def test_the_agnes_names_give_the_same_pack(self):
+        def rename(cfg):
+            tc = cfg["text_config"]
+            cfg["model_type"], tc["model_type"] = "agnes_pro", "agnes_pro_text"
+            tc["layer_types"] = ["agnes_delta_attention" if k == Q.LINEAR else "agnes_global_attention" for k in self.spec.kinds]
+
+        same, ck = self.reconfigured(lambda cfg: None), self.reconfigured(rename)
+        self.assertEqual(Q.Spec.from_text_config(ck.text), self.spec)
+        self.assertEqual(C.model_kv(ck, 18, None), C.model_kv(same, 18, None))
+        a, b = C.CheckpointDense(ck), C.CheckpointDense(same)
+        self.assertEqual({n: (t.type_name, t.ne) for n, t in a.tensors.items()},
+                         {n: (t.type_name, t.ne) for n, t in b.tensors.items()})
+        with multiprocessing.Pool(2) as pool:
+            for n, t in a.tensors.items():
+                x, y = ([b"".join(d.chunks(n, pool))] if len(t.ne) == 2 else d.bytes(n).tobytes() for d in (a, b))
+                self.assertEqual(x, y, n)
+
+    def test_rope_scaling_is_in_the_metadata(self):
+        def scaled(**kw):
+            return self.reconfigured(lambda cfg: cfg["text_config"]["rope_parameters"].update(kw))
+
+        A = "qwen4exp.rope.scaling."
+        self.assertFalse([k for k in C.model_kv(self.reconfigured(lambda cfg: None), 18, None) if k.startswith(A)])
+        yarn = dict(rope_type="yarn", factor=4.0, original_max_position_embeddings=262144)
+        kv = C.model_kv(scaled(**yarn), 18, None)
+        self.assertEqual({k: v for k, v in kv.items() if k.startswith(A)},
+                         {A + "type": "yarn", A + "factor": 4.0, A + "original_context_length": 262144})
+        self.assertEqual(C.model_kv(scaled(**yarn, beta_fast=32.0, beta_slow=1.0, attention_factor=None), 18, None), kv)
+
+        def older_key(cfg):
+            rope = cfg["text_config"]["rope_parameters"]
+            rope.update(yarn)
+            rope["type"] = rope.pop("rope_type")
+
+        self.assertEqual(C.model_kv(self.reconfigured(older_key), 18, None), kv)
+        linear = C.model_kv(scaled(rope_type="linear", factor=2.0), 18, None)
+        self.assertEqual({k: v for k, v in linear.items() if k.startswith(A)}, {A + "type": "linear", A + "factor": 2.0})
+        del kv[A + "original_context_length"]
+        self.assertEqual(C.model_kv(scaled(**dict(yarn, original_max_position_embeddings=None)), 18, None), kv)
+        for refused, why in ((dict(rope_type="longrope"), "longrope"), (dict(yarn, beta_fast=16), "beta_fast"),
+                             (dict(yarn, mscale=0.7), "mscale"), (dict(rope_type="yarn"), "no factor"),
+                             (dict(yarn, mscale_all_dim=0.7), "mscale_all_dim"), (dict(yarn, attention_factor=1.1), "attention_factor"),
+                             (dict(rope_type="yarn", factor=None), "no factor")):
+            with self.assertRaisesRegex(S.ConvertError, why):
+                C.model_kv(scaled(**refused), 18, None)
 
 
 class Qwen4TokenizerTest(unittest.TestCase):

@@ -39,6 +39,8 @@ def ple_table(ck: Checkpoint, dim: int, quant: str = "q8_0", layer: int | None =
                 and not any(k.endswith("ngram_embedding.weight_scale_2") for k in ck.t):
             raise S.ConvertError("several PLE layers with FP8 n-gram tables are not supported")
     if any(k.endswith("ngram_embedding.weight_scale_2") for k in ck.t):
+        if quant == "bf16":
+            raise S.ConvertError("bf16 keeps the values of a BF16 or F32 n-gram table; this one is NVFP4")
         return PleNvfp4(ck, dim=dim)
     if not any(k.endswith("ngram_embedding.weight_scale") for k in ck.t) \
             and any(re.search(r"ngram_embedding\.(shard_\d+\.)?weight$", k) for k in ck.t):
@@ -102,11 +104,11 @@ class PleNvfp4:
 class PleFloat:
     """The n-gram table of a checkpoint that stores it as BF16 or F32 shards (`...ngram_embedding.shard_K.weight`, rows
     of one head's width) or as one `...ngram_embedding.weight`, as rows of `quant` (Q8_0 or IQ4_NL) rounded once from
-    the values."""
+    the values, or as BF16 rows (a BF16 table byte for byte)."""
 
     def __init__(self, ck: Checkpoint, dim: int, chunk_rows: int = 65536, quant: str = "q8_0"):
         if quant not in S.PLE_ROW_BLOCK_BYTES:
-            raise S.ConvertError(f"{quant}: the PLE is iq4_nl or q8_0")
+            raise S.ConvertError(f"{quant}: the PLE is iq4_nl, q8_0 or bf16")
         if dim % 32:
             raise S.ConvertError(f"PLE rows of {dim} values are not whole blocks of 32")
         self.chunk_rows, self.dim, self.quant = chunk_rows, dim, quant
@@ -128,7 +130,8 @@ class PleFloat:
         self.nbytes = self.rows * (dim // 32 * S.PLE_ROW_BLOCK_BYTES[quant])
         self.type_name, self.type_id = S.PLE_TYPES[quant]
         self.conversion = {"src_type": "BF16/F32", "dst_type": self.type_name,
-                           "method": f"{self.type_name} {S.PLE_FP8_METHOD[quant]} from the stored values"}
+                           "method": "BF16 values as stored, F32 rounded to nearest even" if quant == "bf16"
+                           else f"{self.type_name} {S.PLE_FP8_METHOD[quant]} from the stored values"}
 
     def jobs(self):
         for path, off, dt, rows in self.shards:
@@ -148,6 +151,8 @@ def _ple_float_job(args):
         x = np.fromfile(path, dtype="<f4", count=rows * dim, offset=off)
     if not np.isfinite(x).all():
         raise S.ConvertError("the n-gram table holds a non-finite value")
+    if quant == "bf16":
+        return _round_bf16(x).tobytes()
     return S.iq4_nl(x) if quant == "iq4_nl" else S.q8_0(x)
 
 

@@ -4,6 +4,7 @@
 #include "basalt/kernels/cpu/neon.hpp"
 #include "basalt/platform/cpu.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -43,6 +44,8 @@ bool intel_fast_pdep_signature(unsigned family, unsigned model) {
 }  // namespace
 
 const ExpertLayout& expert_layout() { return g_layout; }
+
+void expert_layout_split_repeats() { g_layout.home.clear(); }
 
 void expert_layout_none(int64_t n_layers) {
     ExpertLayout L;
@@ -250,6 +253,13 @@ void act_quant_any(const float* x, int n, ActQ& a) {
 }
 
 
+static bool same_formats(const ExpertLayout& L, int64_t a, int64_t b) {
+    for (int64_t e = 0; e < L.n_expert; ++e)
+        if (L.gu_type(a, e) != L.gu_type(b, e) || L.d_type(a, e) != L.d_type(b, e) || L.up_type(a, e) != L.up_type(b, e))
+            return false;
+    return L.blob_bytes(a) == L.blob_bytes(b);
+}
+
 bool expert_layout_load_text(const std::string& text, int64_t n_layers, int64_t n_expert, std::string& err,
                              int64_t n_embd, int64_t n_ff, float swiglu_limit) {
     if (n_layers <= 0 || n_expert <= 0) {
@@ -425,6 +435,19 @@ bool expert_layout_load_text(const std::string& text, int64_t n_layers, int64_t 
     }
     uint64_t at = 0;
     for (int64_t l = 0; l < n_layers; ++l) {
+        // v9: a layer at an earlier one's offset repeats its experts
+        const int64_t first = std::find(L.offset.begin(), L.offset.begin() + l, L.offset[(size_t) l]) - L.offset.begin();
+        if (L.version >= 9 && first < l) {
+            if (!same_formats(L, first, l)) {
+                err = "expert layout: layer " + std::to_string(l) + " repeats layer " + std::to_string(first) +
+                      " in other formats";
+                return false;
+            }
+            if (L.home.empty())
+                for (int64_t i = 0; i < n_layers; ++i) L.home.push_back((int32_t) i);
+            L.home[(size_t) l] = (int32_t) first;
+            continue;
+        }
         if (L.offset[(size_t) l] != at) {
             err = "expert layout: layer " + std::to_string(l) + " is missing or not contiguous";
             return false;
@@ -457,6 +480,7 @@ bool expert_layout_halved(const ExpertLayout& full, ExpertLayout& half, std::str
         return false;
     }
     ExpertLayout L = full;
+    L.home.clear();
     L.max_blob = 0;
     uint64_t at = 0;
     const uint64_t ne = (uint64_t) L.n_expert;

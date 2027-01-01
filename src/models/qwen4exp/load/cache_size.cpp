@@ -348,7 +348,8 @@ int cache_size(Context& context) {
             // Never trade resident experts for the drafter's conservative peak estimate.
             // On a tight card allocate it now and size from the actual remaining VRAM.
             if ((int64_t) free_b - reserve -
-                    (int64_t) bytes_for_slot_count(profile_blobs, (int64_t) g.n_layers * g.n_expert, cache_slot_bytes) >=
+                    (int64_t) bytes_for_slot_count(profile_blobs, basalt::kernels::cpu::expert_layout().unique_experts(0, g.n_layers),
+                                                   cache_slot_bytes) >=
                 (int64_t) context.dmtp_bytes) {
                 free_b -= context.dmtp_bytes;
             } else {
@@ -514,12 +515,12 @@ int cache_size(Context& context) {
     // kVerifyHostMaxT rows and the verifier takes no more (explicit_partial_window_rows, the memory plan's rows too).
     // Decided here, as the automatic rows are: what is already sized was sized at the whole windows' rows, never fewer.
     if (!auto_cache && !multi_gpu && !tp_on && o.peer_device < 1 && !o.gpus.diag_same) {
-        const int rows =
-            explicit_partial_window_rows(o.serve, true, o.batch, o.spec, o.expert_cache, g.n_layers * g.n_expert);
+        const int64_t n_experts = basalt::kernels::cpu::expert_layout().unique_experts(0, g.n_layers);
+        const int rows = explicit_partial_window_rows(o.serve, true, o.batch, o.spec, o.expert_cache, n_experts);
         if (rows > 0) {
             basalt::log::info("basalt generate", "verify windows: %d rows (of %d): --expert-cache %d of %lld experts",
                               rows, basalt::kernels::verify_window_rows(o.batch, o.spec), o.expert_cache,
-                              (long long) (g.n_layers * g.n_expert));
+                              (long long) n_experts);
             o.window_rows = rows;
         }
     }
